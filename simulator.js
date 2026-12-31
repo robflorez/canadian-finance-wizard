@@ -241,6 +241,7 @@ function estimateTakeHome(gross, province, deductible = 0) {
   return {
     net: toCents(gross - tax - premium - basePension - extraPension - insured),
     taxable: toCents(taxable),
+    incomeTax: toCents(tax + premium), // federal and provincial, without CPP and EI
     marginalRatePct: Math.round(marginalRate * 10000) / 100
   };
 }
@@ -412,11 +413,37 @@ function monthBalances(list, year, today) {
   return months;
 }
 
+// ---------- Consultation (see specs/012/spec.md) ----------
+
+// One year of a cash balance: the interest, what inflation takes, and the difference
+function cashErosion(balance, ratePct, inflationPct) {
+  const earned = toCents(balance * ratePct / 100);
+  const lost = toCents(balance * inflationPct / 100);
+  return { earned, lost, real: toCents(earned - lost) };
+}
+
+// How much more a better rate pays after some years, with interest added once a year
+function extraFromRate(amount, ratePct, betterRatePct, years) {
+  return toCents(amount * (Math.pow(1 + betterRatePct / 100, years) - Math.pow(1 + ratePct / 100, years)));
+}
+
+// What a lower fee keeps in the account after some years. Growth is left out, because nobody knows it.
+function feeSaving(amount, merPct, lowerMerPct, years) {
+  return toCents(amount * (Math.pow(1 - lowerMerPct / 100, years) - Math.pow(1 - merPct / 100, years)));
+}
+
+// Interest in the first year when the same amount is added every month
+function firstYearInterest(monthly, ratePct) {
+  // Each deposit stays 6.5 months on average, from 12 months for the first to 1 for the last
+  return toCents(monthly * 12 * ratePct / 100 * 6.5 / 12);
+}
+
 // Lets Node load this file for tests. Browsers skip this line.
 if (typeof module !== "undefined") {
   module.exports = {
     runSimulation, presentValue, checkScenario, findTaxRule, ACCOUNT_TYPES, LIMITED_TYPES,
     INCOME_TAX, estimateTakeHome, employerMatch, debtPayoff, projectCashFlow, groupMonths, addMonths,
-    HEATMAP_LIMITS, balanceLevel, monthBalances
+    HEATMAP_LIMITS, balanceLevel, monthBalances,
+    cashErosion, extraFromRate, feeSaving, firstYearInterest
   };
 }

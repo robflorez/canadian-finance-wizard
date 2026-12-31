@@ -4,7 +4,7 @@
 
 const CACHE = "finance-wizard";
 const FILES = [
-  "./", "styles.css", "simulator.js", "cloud.js", "app.js", "manifest.webmanifest",
+  "./", "styles.css", "simulator.js", "cloud.js", "market.js", "app.js", "manifest.webmanifest",
   "icons/icon-180.png", "icons/icon-192.png", "icons/icon-512.png"
 ];
 

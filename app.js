@@ -29,7 +29,7 @@ const USERS_KEY = "cfw_users_v1"; // { activeId, list: [{ id, name, province, ta
 // Every key that belongs to one user
 const USER_DATA_KEYS = [
   ENTRIES_KEY, GOALS_KEY, "cfw_macro_insights", "cfw_ledger_v1", "cfw_ledger_v1_damaged",
-  "cfw_advice_v1", "cfw_profile_v1", "cfw_debts_v1", "cfw_last_update", "cfw_account"
+  "cfw_advice_v1", "cfw_profile_v1", "cfw_debts_v1", "cfw_account_details_v1", "cfw_last_update", "cfw_account"
 ];
 
 function userKey(id, key) {
@@ -922,8 +922,7 @@ function getFirstSteps() {
   return [
     { text: "Fill in your profile", note: "Province, pay, monthly expenses and employer match.", isDone: profile !== null, view: "profile", partId: "profile-form" },
     { text: "Set your retirement goals", note: "Your age, target amount and inflation rate.", isDone: goals !== null, view: "profile", partId: "goal-form" },
-    { text: "Add your first account", note: "One contribution or balance, or a statement.", isDone: entries.length > 0, view: "accounts", partId: "entry-form" },
-    { text: "Get your recommendation", note: "One best next action each month.", isDone: advice !== null, view: "advice" }
+    { text: "Add your first account", note: "One contribution or balance, or a statement.", isDone: entries.length > 0, view: "accounts", partId: "entry-form" }
   ];
 }
 
@@ -954,8 +953,6 @@ function getAlerts(picture) {
   if (match.missed >= 1) alerts.push([`You are missing ${money.format(match.missed)} a year of employer match.`, "See match", "profile", "profile-summary"]);
   if (highDebts.length > 0) alerts.push([`${highDebts.length === 1 ? "1 debt has" : `${highDebts.length} debts have`} high interest: ${highDebts.map((debt) => `${debt.label} (${debt.apr}%)`).join(", ")}.`, "See debts", "profile", "debts"]);
   if (profile.monthlyExpenses <= 0) alerts.push(["Your monthly living expenses are $0, so the app cannot tell how much you need for emergencies.", "Fill them in", "profile", "profile-form"]);
-  const { moves } = getMoneyMoves(todayLocal());
-  if (moves.length > 0) alerts.push([`${moveText(moves[0])}${moves.length > 1 ? `, and ${moves.length - 1} more` : ""}.`, "See money moves", "advice", "moves-card"]);
   return alerts;
 }
 
@@ -997,9 +994,10 @@ function showOverview() {
     }
   }
 
-  if (advice) {
-    const card = makeMacroCard(makeElement("h3", `Your best next action, from ${monthLabel(advice.lastGeneratedMonth)}`),
-      makeElement("p", advice.action, "big"), makeButton("See the full advice", () => goTo("advice")));
+  const { steps: planSteps } = getPlan(todayLocal());
+  if (planSteps.length > 0) {
+    const card = makeMacroCard(makeElement("h3", `Your next step, of ${planSteps.length}`),
+      makeElement("p", planSteps[0].title, "big"), makeElement("p", planSteps[0].benefit), makeButton("See the full plan", () => goTo("advice")));
     parts.push(makeElement("h3", "Advice"), card);
   }
 
@@ -1022,7 +1020,7 @@ function showEverything() {
   showHistory();
   showHeatmap();
   showProfileResults();
-  showAdvice();
+  showPlan();
   showOverview();
 }
 
@@ -1052,7 +1050,7 @@ byId("goal-form").addEventListener("submit", (event) => {
   save(GOALS_KEY, goals);
 
   byId("goal-message").textContent = "Goals saved.";
-  showEverything(); // the inflation rate may have changed, and advice needs saved goals
+  showEverything(); // the inflation rate may have changed, and the plan uses the goals
 });
 
 // ---------- Contribution form ----------
@@ -3759,7 +3757,8 @@ const PROFILE_NUMBERS = [
   ["p-plan-rrsp", "planned.RRSP", "Planned RRSP", 0, 10000000, true],
   ["p-plan-savings", "planned.Savings", "Planned savings or GIC", 0, 10000000, true],
   ["p-return", "assumptions.returnPct", "Expected return", -20, 30, true],
-  ["p-high", "assumptions.highInterestPct", "High-interest debt", 0, 100, true]
+  ["p-high", "assumptions.highInterestPct", "High-interest debt", 0, 100, true],
+  ["p-emergency", "plan.emergencyMonths", "Emergency fund", 1, 24, false]
 ];
 
 const PROFILE_FIELDS = {
@@ -3769,6 +3768,10 @@ const PROFILE_FIELDS = {
   "employer.offersMatch": yesOrNo,
   "employer.contributionUnit": ["percent", "amount"],
   "employer.alreadyDeducted": yesOrNo,
+  // Optional: older profiles do not have a "plan" (see specs/012/spec.md)
+  "plan.goal": optional(["home", "retirement", "other"]),
+  "plan.horizon": optional(["short", "medium", "long"]),
+  "plan.risk": optional(["low", "medium", "high"]),
   ...Object.fromEntries(PROFILE_NUMBERS.map(([, path, , min, max, isNeeded]) =>
     [path, isNeeded ? numberFrom(min, max) : optional(numberFrom(min, max))]))
 };
@@ -3776,6 +3779,7 @@ const PROFILE_FIELDS = {
 const DEBT_FIELDS = {
   "id": numberFrom(0, Number.MAX_SAFE_INTEGER),
   "label": "text",
+  "institution": optional("text"), // older debts do not have it
   "balance": numberFrom(0, MOST_MONEY),
   "apr": numberFrom(0, 100),
   "minPayment": numberFrom(0, 10000000)
@@ -3832,6 +3836,86 @@ let profile = loadChecked(PROFILE_KEY, checkProfile, null);
 let debts = loadChecked(DEBTS_KEY, checkDebts, []);
 let cashView = 12; // months in each table row: 1, 3 or 12
 
+// ----- Account details -----
+//
+// What each logged account holds: the bank, rate, fund fee and so on (see specs/012/spec.md).
+// One item for each product name. Anything not known is null.
+
+const DETAILS_KEY = "cfw_account_details_v1";
+const ACCOUNT_KINDS = ["Chequing", "Savings", "GIC", "TFSA", "RRSP", "FHSA", "Non-Registered"];
+const HOLDINGS = { cash: "Cash", hisa: "High-interest savings", gic: "GIC", fund: "Mutual fund", etf: "ETFs or stocks" };
+
+const DETAIL_FIELDS = {
+  "product": "text",
+  "type": optional(ACCOUNT_KINDS), // asked only for custom names
+  "institution": optional("text"),
+  "holding": optional(Object.keys(HOLDINGS)),
+  "ratePct": optional(numberFrom(0, 30)),
+  "maturityDate": optional("date"),
+  "merPct": optional(numberFrom(0, 10))
+};
+
+function checkDetails(value) {
+  if (!Array.isArray(value)) return ["The account details are not a list."];
+  return value.flatMap((item, index) => checkFields(item, DETAIL_FIELDS, `Account details ${index + 1}: `));
+}
+
+let accountDetails = loadChecked(DETAILS_KEY, checkDetails, []);
+
+function findDetails(product) {
+  return accountDetails.find((item) => item.product === product) || {};
+}
+
+// "TFSA" is a TFSA. For a custom name such as "RBC savings", the person tells us. Null when not known.
+function typeOf(product) {
+  return ACCOUNT_KINDS.includes(product) ? product : findDetails(product).type ?? null;
+}
+
+// The rate a bank usually pays on savings, when the person has not typed theirs
+function usualRate(type, institution) {
+  if (type === "Chequing") return 0;
+  const name = ` ${(institution || "").toLowerCase()}`;
+  const bank = Object.keys(MARKET.typicalRates).find((key) => name.includes(` ${key}`));
+  return bank ? MARKET.typicalRates[bank] : MARKET.otherTypicalRate;
+}
+
+// Every logged account with money in it, and what it holds:
+//   kind:    "cash", "gic", "invested" (funds, ETFs, stocks) or "unknown"
+//   isLiquid: cash outside registered accounts, so it can move now
+function getAccounts(today) {
+  return Object.entries(groupByProduct()).map(([name, list]) => {
+    const details = findDetails(name);
+    const { institution = null, holding = null, maturityDate = null, merPct = null, ratePct = null } = details;
+    const type = typeOf(name);
+
+    let kind = "unknown";
+    if (holding === "gic" || (!holding && type === "GIC")) kind = "gic";
+    else if (holding === "fund" || holding === "etf") kind = "invested";
+    else if (holding || type === "Chequing" || type === "Savings" || ratePct !== null) kind = "cash";
+
+    const isRegistered = LIMITED_TYPES.includes(type);
+    const isMatured = kind === "gic" && maturityDate !== null && maturityDate <= today;
+    const isAssumed = ratePct === null;
+    let rate = null;
+    if (kind === "gic") rate = ratePct ?? MARKET.typicalGicRate;
+    if (kind === "cash") rate = ratePct ?? usualRate(type, institution);
+    return {
+      name, type, institution, holding, maturityDate, merPct, kind, isRegistered, isMatured, isAssumed, rate,
+      balance: toCents(summariseProduct(list).newest),
+      isLiquid: type !== null && !isRegistered && (kind === "cash" || isMatured)
+    };
+  }).filter((account) => account.balance > 0);
+}
+
+// "Savings at RBC"
+function accountName({ name, institution }) {
+  return institution ? `${name} at ${institution}` : name;
+}
+
+function rateText(account) {
+  return `${account.rate}%${account.isAssumed ? " (assumed)" : ""}`;
+}
+
 // ----- Profile form -----
 
 Object.entries(INCOME_TAX.provinces).forEach(([code, place]) => byId("p-province").add(new Option(place.name, code)));
@@ -3844,9 +3928,12 @@ function showMatchFields() {
 }
 byId("p-match").addEventListener("change", showMatchFields);
 
+// The choices in "Your plan": [menu, place in profile.plan]
+const PLAN_SELECTS = [["p-goal", "goal"], ["p-horizon", "horizon"], ["p-risk", "risk"]];
+
 // Follow a path such as "income.grossAnnual"
 function readPath(data, path) {
-  return path.split(".").reduce((part, key) => part[key], data);
+  return path.split(".").reduce((part, key) => (part ? part[key] : undefined), data);
 }
 
 function fillProfileForm() {
@@ -3863,6 +3950,7 @@ function fillProfileForm() {
     return;
   }
   PROFILE_NUMBERS.forEach(([id, path]) => { byId(id).value = readPath(profile, path) ?? ""; });
+  PLAN_SELECTS.forEach(([id, key]) => { byId(id).value = profile.plan?.[key] ?? ""; });
   byId("p-province").value = profile.income.province;
   byId("p-frequency").value = profile.income.payFrequency;
   byId("p-bonus-month").value = profile.income.bonusMonth;
@@ -3921,7 +4009,8 @@ byId("profile-form").addEventListener("submit", (event) => {
       alreadyDeducted: byId("p-deducted").checked
     },
     planned: {},
-    assumptions: {}
+    assumptions: {},
+    plan: Object.fromEntries(PLAN_SELECTS.map(([id, key]) => [key, byId(id).value || null]))
   };
 
   const problems = newProfile.income.province ? [] : ["Choose your province or territory."];
@@ -3970,6 +4059,7 @@ function stopEditingDebt() {
 function startEditingDebt(debt) {
   editingDebtId = debt.id;
   byId("debt-label").value = debt.label;
+  byId("debt-institution").value = debt.institution ?? "";
   byId("debt-balance").value = debt.balance;
   byId("debt-apr").value = debt.apr;
   byId("debt-payment").value = debt.minPayment;
@@ -3987,6 +4077,7 @@ byId("debt-form").addEventListener("submit", (event) => {
   event.preventDefault();
   const values = {
     label: byId("debt-label").value.trim(),
+    institution: byId("debt-institution").value.trim() || null,
     balance: Number(byId("debt-balance").value),
     apr: Number(byId("debt-apr").value),
     minPayment: Number(byId("debt-payment").value)
@@ -4028,9 +4119,6 @@ function getPicture(today) {
   if (!profile) return null;
   const { income, employer, planned, assumptions } = profile;
   const gross = income.grossAnnual;
-  const balances = {};
-  Object.entries(groupByProduct()).forEach(([name, list]) => { balances[name] = summariseProduct(list).newest; });
-
   const plannedMonthly = toCents(Object.values(planned).reduce((total, amount) => total + amount, 0));
   const plan = {
     startMonth: addMonths(today.slice(0, 7), 1),
@@ -4041,7 +4129,8 @@ function getPicture(today) {
     expenses: profile.monthlyExpenses,
     inflationPct: goals ? goals.inflationRate : DEFAULT_INFLATION,
     returnPct: assumptions.returnPct,
-    startingCash: Math.max(0, balances.Chequing || 0) + Math.max(0, balances.Savings || 0)
+    // Money that is easy to reach: cash outside registered accounts
+    startingCash: toCents(getAccounts(today).filter((item) => item.isLiquid).reduce((total, item) => total + item.balance, 0))
   };
   const months = projectCashFlow(plan);
   const yours = planContribution(employer, gross ?? 0);
@@ -4050,7 +4139,6 @@ function getPicture(today) {
     plan,
     months,
     plannedMonthly,
-    balances,
     yours,
     match: employerMatch(employer, gross ?? 0, yours),
     tax: gross ? estimateTakeHome(gross, income.province, yours) : null,
@@ -4107,7 +4195,7 @@ function showDebts() {
     remove.setAttribute("aria-label", `Delete ${debt.label}`);
     buttons.append(edit, remove);
     return {
-      cells: [makeNameWithBadge(debt.label, isHighInterest(debt) && "High interest"),
+      cells: [makeNameWithBadge(debt.institution ? `${debt.label}, ${debt.institution}` : debt.label, isHighInterest(debt) && "High interest"),
         amountCell(money.format(debt.balance)), amountCell(`${debt.apr}%`), amountCell(money.format(debt.minPayment)), buttons]
     };
   });
@@ -4228,10 +4316,9 @@ function showProfileResults() {
   showDebts();
   showCashFlow(picture);
   showRoom(todayLocal());
-  showMoneyMoves(todayLocal());
 }
 
-// ----- Contribution room and money moves -----
+// ----- Contribution room -----
 //
 // Rules in specs/010/spec.md. When something is not known, show less room, never more.
 
@@ -4241,7 +4328,7 @@ function getRoom(today) {
   const result = {};
   if (!room) return result;
   LIMITED_TYPES.filter((type) => (room[type] ?? null) !== null).forEach((type) => {
-    const deposits = entries.filter((entry) => entry.product === type && entry.amount > 0);
+    const deposits = entries.filter((entry) => typeOf(entry.product) === type && entry.amount > 0);
     const after = deposits.filter((entry) => entry.date > room.date);
     // An entry's id is the time it was added, so it shows older deposits that were logged later
     const older = deposits.filter((entry) => entry.date <= room.date && entry.id > room.savedAt);
@@ -4266,96 +4353,6 @@ function isRoomOld(today) {
   return Boolean(profile && profile.room && profile.room.date.slice(0, 4) < today.slice(0, 4));
 }
 
-const SMALLEST_MOVE = 50;
-
-// How much money could move, and where. Returns null without a profile.
-//   moves:      what can move now, as [{ from, to, type, amount, saved }], where "saved" is in dollars.
-//               Moves to a debt also have its "debtId".
-//   laterMoves: the same, for GICs. They can move only when they mature, and the app does not know when.
-function getMoneyMoves(today) {
-  const picture = getPicture(today);
-  if (!picture) return null;
-  const { balances, tax, plan } = picture;
-  const { income, planned } = profile;
-  const buffer = toCents(picture.essentials * BUFFER_MONTHS);
-  const room = getRoom(today);
-  const taxRate = tax ? tax.marginalRatePct : EXAMPLE_TAX_RATE;
-  const result = {
-    moves: [], laterMoves: [], buffer, room, taxRate, isExampleTax: !tax, spare: 0, left: 0,
-    essentials: picture.essentials,
-    hasHighDebt: picture.highDebts.length > 0,
-    isShort: picture.deficits.length > 0,
-    needsExpenses: profile.monthlyExpenses <= 0 // without them, the emergency fund is not known
-  };
-
-  // Savings can move, down to the emergency fund. Chequing helps to fill the fund, but stays where it is.
-  let used = 0;
-  const savingsAbove = (fund) => Math.floor(Math.max(0, Math.min((balances.Savings || 0) - used, plan.startingCash - used - fund)));
-  let gic = Math.floor(Math.max(0, balances.GIC || 0));
-  result.spare = savingsAbove(buffer);
-  result.left = result.spare;
-  if (result.isShort || result.needsExpenses) return result;
-
-  // Send up to "most" to one place: first from Savings, then from a GIC.
-  // "saving" gives the dollars saved for one amount.
-  const send = (to, type, most, fund, saving, debtId) => {
-    let space = Math.floor(most);
-    const take = (from, available, list) => {
-      const amount = Math.min(available, space);
-      if (amount < SMALLEST_MOVE) return 0;
-      list.push({ from, to, type, amount, saved: toCents(saving(amount)), ...(debtId === undefined ? {} : { debtId }) });
-      space -= amount;
-      return amount;
-    };
-    used += take("Savings", savingsAbove(fund), result.moves);
-    gic -= take("GIC", gic, result.laterMoves);
-  };
-
-  // High-interest debt comes before the full emergency fund, so one month of essentials stays (specs/007)
-  picture.highDebts.forEach((debt) =>
-    send(debt.label, "debt", debt.balance, picture.essentials, (amount) => amount * debt.apr / 100, debt.id));
-
-  // Keep room for what is still planned this year, at home and at work
-  const monthsLeft = 12 - Number(today.slice(5, 7));
-  const work = (picture.yours + picture.match.received) / 12;
-  const free = (type) => room[type]
-    ? room[type].left - (planned[type] + (type === "RRSP" ? work : 0)) * monthsLeft
-    : 0;
-
-  // An FHSA or RRSP contribution lowers the taxable income
-  let deducted = tax ? picture.yours + (planned.FHSA + planned.RRSP) * 12 : 0;
-  const deduct = (amount) => {
-    if (!tax) return amount * taxRate / 100;
-    const before = estimateTakeHome(income.grossAnnual, income.province, deducted).net;
-    deducted += amount;
-    return estimateTakeHome(income.grossAnnual, income.province, deducted).net - before;
-  };
-  send("your FHSA", "FHSA", free("FHSA"), buffer, deduct);
-  if (tax) {
-    // Only the part of the income above the lowest federal bracket
-    const above = estimateTakeHome(income.grossAnnual, income.province, deducted).taxable - INCOME_TAX.federal.brackets[1][0];
-    send("your RRSP", "RRSP", Math.min(free("RRSP"), above), buffer, deduct);
-  }
-  send("your TFSA", "TFSA", free("TFSA"), buffer, (amount) => amount * EXAMPLE_INTEREST / 100 * taxRate / 100);
-  result.left = savingsAbove(buffer);
-  return result;
-}
-
-function moveText({ from, to, type, amount }) {
-  const dollars = wholeDollars.format(amount);
-  const source = from === "GIC" ? "your GIC" : "Savings";
-  return type === "debt" ? `Use ${dollars} from ${source} to pay down ${to}` : `Move ${dollars} from ${source} to ${to}`;
-}
-
-function moveReason({ type, saved }, info) {
-  const dollars = wholeDollars.format(saved);
-  const rate = info.isExampleTax ? ` at an example ${info.taxRate}% tax rate` : "";
-  if (type === "debt") return `Saves about ${dollars} in interest over the next year. This comes before investing.`;
-  if (type === "TFSA") return `Saves about ${dollars} in tax each year${rate} if it earns ${EXAMPLE_INTEREST}% interest. More if it earns more.`;
-  return `Could lower your income tax by about ${dollars}${rate}, for the year you deduct it.` +
-    (type === "FHSA" ? " Withdrawals for a first home are tax-free." : " Withdrawals are taxed later.");
-}
-
 function showRoom(today) {
   const room = getRoom(today);
   const parts = Object.entries(room).map(([type, { left, over }]) =>
@@ -4366,87 +4363,1165 @@ function showRoom(today) {
       ` This takes off ${money.format(older)} of ${type} deposits dated on or before ${longDate(profile.room.date)}, because you logged them later. If your number already counted them, type your ${type} room again.`).join("");
 }
 
-function showMoneyMoves(today) {
-  const box = byId("money-moves");
-  const info = getMoneyMoves(today);
-  const toRoom = (text) => makeButton(text, () => goTo("profile", "p-room"), "");
-  if (!info) {
-    box.replaceChildren(makeElement("p", "Save your profile first, with your contribution room.", "hint"), makeButton("Go to your profile", () => goTo("profile", "profile-form"), ""));
-    return;
-  }
-  const missing = ["RRSP", "TFSA", "FHSA"].filter((type) => !info.room[type]);
-  const parts = [];
+// ----- Financial consultation -----
+//
+// Works out the whole plan again each time the data changes (rules in specs/012/spec.md).
+// Rates and fees come from market.js, and the math from simulator.js.
+// When something is not known, use less room and a smaller gain, never more.
 
-  if (info.needsExpenses) {
-    parts.push(makeElement("p", "Your monthly living expenses are $0 in your profile, so the app cannot tell how much you need for emergencies. Fill them in to see what you could move."),
-      makeButton("Fill in your expenses", () => goTo("profile", "profile-form"), ""));
-  } else if (info.isShort) {
-    parts.push(makeElement("p", "⚠ Some months in your 3-year cash flow are short of money. Keep your savings where you can reach them until that is fixed.", "bad"));
-  } else if (info.moves.length === 0 && info.hasHighDebt) {
-    parts.push(makeElement("p", `Nothing to move now. While you have high-interest debt, one month of essentials (${wholeDollars.format(info.essentials)}) stays in Savings and Chequing, and your logged savings do not go above that.`));
-  } else if (info.moves.length === 0 && info.spare < SMALLEST_MOVE) {
-    parts.push(makeElement("p", `Nothing to move now. Three months of essentials is ${wholeDollars.format(info.buffer)}, and your logged savings do not go above that.`));
-  } else if (info.moves.length === 0) {
-    parts.push(makeElement("p", missing.length === 3
-      ? `You have about ${wholeDollars.format(info.spare)} above your emergency fund. Add your contribution room to see where it could go.`
-      : `You have about ${wholeDollars.format(info.spare)} above your emergency fund, but the room you typed is used or kept for your planned contributions. It can stay where it is.`));
-  }
+const SMALLEST_MOVE = 50;    // dollars
+const SMALLEST_GAIN = 10;    // dollars a year. Smaller gains are not worth a step.
+const DEFAULT_FUND_FEE = 2;  // % a year, for a mutual fund without a typed fee
+const INSURED_LIMIT = 100000; // CDIC covers this much per category at each member
 
-  const makeMoveList = (moves) => {
-    const list = makeElement("ol", undefined, "moves");
-    moves.forEach((move) => {
-      const item = makeElement("li");
-      const button = makeButton("I made this move", () => openMoveDialog(move));
-      button.setAttribute("aria-label", `I made this move: ${moveText(move)}`);
-      item.append(makeElement("strong", `${moveText(move)}.`), makeElement("p", moveReason(move, info), "hint"), button);
-      list.appendChild(item);
-    });
-    return list;
+const GIC_YEARS = { short: 1, medium: 3, long: 5 };
+const HORIZONS = { short: "Under 3 years", medium: "3 to 10 years", long: "Over 10 years" };
+const RISKS = { low: "Low", medium: "Medium", high: "High" };
+const GOALS = { home: "Buy a home", retirement: "Retirement", other: "Something else" };
+
+// The share of stocks to compare, in %. The person chooses the fund. 0 means a cash fund.
+const STOCK_SHARES = {
+  short: { low: [0], medium: [0], high: [0] },
+  medium: { low: [40], medium: [40, 60], high: [60] },
+  long: { low: [40, 60], medium: [60, 80], high: [80, 100] }
+};
+
+function yourPlan() {
+  const saved = (profile && profile.plan) || {};
+  return {
+    emergencyMonths: saved.emergencyMonths ?? BUFFER_MONTHS,
+    horizon: saved.horizon || "short",
+    risk: saved.risk || "medium",
+    goal: saved.goal || null
   };
-  const allMoves = [...info.moves, ...info.laterMoves];
+}
 
-  if (info.moves.length > 0) {
-    const keepsThree = info.moves.some((move) => move.type !== "debt") || info.left >= SMALLEST_MOVE;
-    parts.push(makeMoveList(info.moves), makeElement("p", (keepsThree
-      ? `This keeps ${wholeDollars.format(info.buffer)}, three months of essentials, in Savings and Chequing.`
-      : `This keeps at least ${wholeDollars.format(info.essentials)}, one month of essentials, in Savings and Chequing. Once your high-interest debt is gone, build it up to three months, ${wholeDollars.format(info.buffer)}.`) +
-      (info.left >= SMALLEST_MOVE ? ` The other ${wholeDollars.format(info.left)} can stay where it is.` : "")));
-  }
-  if (info.laterMoves.length > 0) {
-    parts.push(makeElement("h3", "When your GIC matures"),
-      makeElement("p", "The app does not know your maturity dates. Wait until then, unless your bank lets you cash it early.", "hint"),
-      makeMoveList(info.laterMoves));
+function highestRate(list, readRate) {
+  return list.reduce((best, item) => (best === null || readRate(item) > readRate(best) ? item : best), null);
+}
+
+// The best regular savings rate without conditions, or null
+function bestSavings(type) {
+  const place = LIMITED_TYPES.includes(type) ? type : "Savings";
+  return highestRate(MARKET.savings.filter((item) => !item.condition && item.accounts.includes(place)), (item) => item.ratePct);
+}
+
+// The best GIC for a number of years, as { institution, ratePct, years }, or null
+function bestGic(type, years) {
+  const place = LIMITED_TYPES.includes(type) ? type : "Non-registered";
+  const best = highestRate(MARKET.gics.filter((item) => item.rates[years] && item.accounts.includes(place)), (item) => item.rates[years]);
+  return best && { institution: best.institution, ratePct: best.rates[years], years };
+}
+
+function gicText(gic) {
+  return `${gic.years}-year GIC at ${gic.ratePct}% (${gic.institution})`;
+}
+
+function etfsWith(shares) {
+  return MARKET.etfs.filter((item) => shares.includes(item.stocksPct));
+}
+
+function freeBrokerages() {
+  return new Intl.ListFormat("en-CA", { type: "disjunction" }).format(
+    MARKET.brokerages.filter((item) => item.isFree).map((item) => item.institution));
+}
+
+// The highest fee among the all-in-one ETFs we list, so that the saving is never too big
+function lowFee() {
+  return Math.max(...MARKET.etfs.filter((item) => item.stocksPct > 0).map((item) => item.merPct));
+}
+
+function countMonths(value) {
+  const count = Math.ceil(value);
+  return `${count} month${count === 1 ? "" : "s"}`;
+}
+
+// How much more you need to contribute each month for the full match
+function matchGap({ match, yours }) {
+  return Math.max(0, match.needed - yours) / 12;
+}
+
+// Everything the Advice view shows.
+//   steps:  in order. Each one is { id, title, amount, from, to, instrument, benefit, yearly, oneTime, how }, and maybe:
+//             when - text such as "Each month";  isWaiting - it starts after another step;
+//             etfs - options to compare;  move - for "I made this move";  editAccount - details to update afterwards
+//   later:  the same, for GICs that have not matured
+function getPlan(today) {
+  const picture = getPicture(today);
+  const accounts = getAccounts(today);
+  const chosen = yourPlan();
+  const room = getRoom(today);
+  const taxRate = picture && picture.tax ? picture.tax.marginalRatePct : EXAMPLE_TAX_RATE;
+  const essentials = picture ? picture.essentials : 0;
+  const needsExpenses = !picture || profile.monthlyExpenses <= 0; // then the emergency fund is not known
+  const isShort = picture !== null && picture.deficits.length > 0;
+  const surplus = picture ? picture.safeSurplus : 0;
+  const plannedMonthly = picture ? Math.floor(picture.plannedMonthly) : 0;
+
+  const steps = [];
+  const later = [];
+  const dollars = (value) => wholeDollars.format(value);
+  const best = bestSavings("Savings");
+
+  // The money that can move now. "left" goes down as steps use it, so nothing is used twice.
+  const cash = accounts.filter((item) => item.isLiquid).map((item) => ({ ...item, left: item.balance }))
+    .sort((a, b) => a.rate - b.rate);
+  const gics = accounts.filter((item) => item.kind === "gic" && !item.isLiquid && !item.isRegistered && item.type !== null)
+    .map((item) => ({ ...item, left: item.balance }));
+  const totalOf = (list) => toCents(list.reduce((total, item) => total + item.left, 0));
+  const logged = totalOf(cash);
+
+  // What one account can give. Chequing always keeps one month of essentials.
+  const available = (account) => (account.type === "Chequing"
+    ? Math.min(account.left, totalOf(cash.filter((item) => item.type === "Chequing")) - essentials)
+    : account.left);
+
+  // Take up to "most" from cash, but keep "fund" in total. Then up to the rest from GICs, for later.
+  // "makeStep" gets (account, amount) and returns a step. Gives back what was used, as { now, later }.
+  const take = (most, fund, makeStep) => {
+    let space = Math.floor(most);
+    const use = (account, limit, list) => {
+      const amount = Math.floor(Math.min(limit, space));
+      if (amount < SMALLEST_MOVE) return;
+      const step = makeStep(account, amount);
+      if ((step.yearly || 0) + (step.oneTime || 0) < SMALLEST_GAIN) return;
+      list.push(step);
+      account.left = toCents(account.left - amount);
+      space -= amount;
+    };
+    cash.forEach((account) => use(account, Math.min(available(account), totalOf(cash) - fund), steps));
+    const now = Math.floor(most) - space;
+    gics.forEach((account) => use(account, account.left, later));
+    return { now, later: Math.floor(most) - space - now };
+  };
+
+  // ----- 1. Short months, and too much in an account -----
+  if (isShort) {
+    const gap = Math.ceil(-Math.min(...picture.deficits.map((item) => item.net)));
+    const total = picture.deficits.reduce((sum, item) => sum - item.net, 0);
+    const isPlan = plannedMonthly >= gap;
+    steps.push({
+      id: "short-months",
+      title: `Free up ${dollars(gap)} a month`,
+      when: "Each month",
+      amount: `${dollars(gap)} a month`,
+      from: isPlan ? "Your planned contributions" : "Your monthly spending",
+      to: "Chequing, for bills",
+      instrument: isPlan ? "Pause automatic contributions" : "Lower one or two regular bills",
+      benefit: `Covers ${dollars(total)} of shortfalls over the next 36 months, starting in ${monthLabel(picture.deficits[0].month)}.`,
+      how: [
+        "Open 3-Year Cash Flow and find the first short month.",
+        isPlan ? "Pause planned contributions until every month is above zero. Keep the part that earns an employer match."
+          : "List your five largest bills. Ask for a lower rate on phone, internet and insurance first.",
+        "Update your profile. This plan changes right away."
+      ]
+    });
   }
 
-  if (allMoves.length > 0) {
-    if (allMoves.some((move) => move.type !== "debt")) {
-      const choices = makeElement("ul");
-      [["Leave it there as savings or a GIC.", " Same low risk as today, with the tax benefit. Fits money you need within about 3 years."],
-        ["Invest it, for example in broad funds or shares.", " Can grow more, but can also fall. Fits money you can leave alone for 5 to 10 years or more. The app does not choose investments for you."]
-      ].forEach(([title, text]) => {
-        const item = makeElement("li");
-        item.append(makeElement("strong", title), text);
-        choices.appendChild(item);
+  Object.entries(room).forEach(([type, { over }]) => {
+    const extra = toCents(over - (type === "RRSP" ? 2000 : 0)); // the CRA allows 2,000 extra in an RRSP
+    if (extra <= 0) return;
+    steps.push({
+      id: `over-${type}`,
+      title: `Check ${money.format(extra)} over your ${type} room`,
+      amount: money.format(extra),
+      from: `Your ${type}`,
+      to: "Your chequing or savings",
+      instrument: "Withdrawal of the extra amount",
+      benefit: `Avoids a penalty tax of 1% a month: about ${dollars(extra * 0.12)} a year.`,
+      how: [
+        `Pause new deposits to your ${type}.`,
+        "Check your room in CRA My Account and in your own records first. You may have more than you typed here.",
+        "If you are over, ask your bank how to take out the extra, and check canada.ca for the form to file."
+      ]
+    });
+  });
+
+  // ----- 2. One month of essentials -----
+  // The monthly surplus has one main use at a time. Later uses wait for it.
+  let surplusUse = null;
+  if (picture && !needsExpenses && logged < essentials) {
+    const gap = Math.ceil(essentials - logged);
+    surplusUse = "buffer";
+    steps.push({
+      id: "buffer",
+      title: `Build one month of essentials: ${dollars(gap)} to go`,
+      when: "Each month",
+      amount: surplus >= 10 ? `${dollars(gap)}, at ${dollars(surplus)} a month` : dollars(gap),
+      from: surplus >= 10 ? "Your monthly surplus" : "A raise, a bonus or a lower bill",
+      to: `Savings at ${best.institution}`,
+      instrument: `${best.product} at ${best.ratePct}%`,
+      benefit: `Pays one month of bills without borrowing, and earns ${dollars(gap * best.ratePct / 100)} a year.` +
+        (surplus >= 10 ? ` Done in about ${countMonths(gap / surplus)}.` : ""),
+      yearly: gap * best.ratePct / 100,
+      how: [
+        "Set up an automatic transfer for the day after payday.",
+        "Keep this money for emergencies only.",
+        "Log each deposit here."
+      ]
+    });
+  }
+
+  // ----- 3. Employer match -----
+  let monthlyLeft = surplus;
+  if (picture && picture.match.missed >= 1) {
+    const { match } = picture;
+    const full = Math.ceil(matchGap(picture));
+    const affordable = isShort ? 0 : surplus + plannedMonthly;
+    const amount = affordable >= 10 ? Math.min(full, affordable) : full;
+    const gain = match.missed * amount / full;
+    steps.push({
+      id: "match",
+      title: `Get ${dollars(gain)} more a year from your employer`,
+      when: surplusUse ? "After the step above" : "Each month",
+      isWaiting: surplusUse !== null || affordable < 10,
+      amount: `${dollars(amount)} a month`,
+      from: "Your pay",
+      to: "Your workplace plan",
+      instrument: "Group RRSP, DPSP or pension contribution",
+      benefit: `Your employer adds ${dollars(gain)} a year that you do not get now.` +
+        (affordable < 10 ? " Free up this amount in your budget first." : ""),
+      yearly: gain,
+      how: [
+        "Ask payroll or HR for the form to raise your contribution.",
+        `Raise it by ${dollars(amount)} a month.` + (amount > surplus ? " Pause other planned contributions to pay for it." : ""),
+        "Check your next pay stub, then update your profile."
+      ]
+    });
+    monthlyLeft = Math.max(0, monthlyLeft - amount);
+  }
+
+  // ----- 4. High-interest debt -----
+  // One month of essentials stays. The rest of the emergency fund waits (specs/007).
+  const owed = picture ? picture.highDebts.map((debt) => ({ ...debt })) : [];
+  if (!isShort && !needsExpenses) {
+    owed.forEach((debt) => {
+      const paid = take(debt.balance, essentials, (account, amount) => {
+        // The interest you stop earning is taken off
+        const gain = toCents(amount * (debt.apr - account.rate) / 100);
+        return {
+          id: "debt",
+          title: `Pay ${dollars(amount)} off ${debt.label}`,
+          amount: dollars(amount),
+          from: accountName(account),
+          to: `${debt.label}${debt.institution ? ` at ${debt.institution}` : ""}, ${debt.apr}% APR`,
+          instrument: "One-time payment on the debt",
+          benefit: `Saves about ${dollars(gain)} in the next year, after the interest you stop earning.`,
+          yearly: gain,
+          how: [
+            "Ask the lender if there is a fee for paying early.",
+            "Make the payment, and keep paying the minimum on time.",
+            `At least ${dollars(essentials)}, one month of essentials, stays in cash.`
+          ],
+          move: { from: account.name, to: debt.label, type: "debt", amount, saved: gain, debtId: debt.id }
+        };
       });
-      parts.push(makeElement("h3", "Once the money is inside"), choices, makeButton("Compare types of investments", () => goTo("tools", "tfsa-guide")));
+      debt.balance = toCents(debt.balance - paid.now);
+    });
+
+    const next = owed.find((debt) => debt.balance > 0);
+    const extra = Math.floor(monthlyLeft + (picture.match.missed >= 1 ? 0 : plannedMonthly));
+    if (next && extra >= 10) {
+      const now = debtPayoff(next);
+      const faster = debtPayoff(next, extra);
+      const gain = toCents(now.interest36 - faster.interest36);
+      steps.push({
+        id: "debt-monthly",
+        title: `Pay ${dollars(extra)} a month extra on ${next.label}`,
+        when: surplusUse ? "After one month of essentials is saved" : "Each month",
+        isWaiting: surplusUse !== null,
+        amount: `${dollars(extra)} a month, on top of ${dollars(next.minPayment)}`,
+        from: plannedMonthly > 0 ? "Your monthly surplus and paused contributions" : "Your monthly surplus",
+        to: `${next.label}, ${next.apr}% APR`,
+        instrument: "Automatic extra payment",
+        benefit: `Saves about ${dollars(gain)} in interest over 3 years` +
+          (faster.months ? `. Paid off in ${countMonths(faster.months)}${now.months ? ` instead of ${now.months}` : ""}.` : "."),
+        yearly: gain / 3,
+        how: [
+          "Set up an automatic payment for the day after payday.",
+          "Stop using this card or credit line for new purchases.",
+          "Update the balance here once a month."
+        ]
+      });
+      surplusUse = surplusUse || "debt";
+    }
+  }
+  const hasDebtLeft = owed.some((debt) => debt.balance > 0);
+
+  // ----- 5. Emergency fund -----
+  const fund = toCents(essentials * (hasDebtLeft ? 1 : chosen.emergencyMonths));
+  const fundGap = Math.ceil(fund - totalOf(cash));
+  const isFundShort = !needsExpenses && fundGap > 0;
+  if (isFundShort && !surplusUse && !isShort && monthlyLeft >= 10) {
+    surplusUse = "fund";
+    steps.push({
+      id: "fund",
+      title: `Fill your emergency fund: ${dollars(fundGap)} to go`,
+      when: "Each month",
+      amount: `${dollars(fundGap)}, at ${dollars(monthlyLeft)} a month`,
+      from: "Your monthly surplus",
+      to: `Savings at ${best.institution}`,
+      instrument: `${best.product} at ${best.ratePct}%`,
+      benefit: `Covers ${countMonths(chosen.emergencyMonths)} of essentials (${dollars(fund)}) in about ${countMonths(fundGap / monthlyLeft)}, ` +
+        `and earns ${dollars(fundGap * best.ratePct / 100)} a year when full.`,
+      yearly: firstYearInterest(Math.min(monthlyLeft, fundGap / 12), best.ratePct),
+      how: [
+        "Set up an automatic transfer for the day after payday.",
+        "Keep it apart from your spending money.",
+        "Log each deposit here."
+      ]
+    });
+  }
+
+  // ----- 6. Registered accounts -----
+  // Worked out before the better rates, because it uses some of the same money
+  const firstRegistered = steps.length;
+  const canInvest = picture !== null && !isShort && !needsExpenses && !hasDebtLeft;
+  const usesRrsp = chosen.horizon !== "short"; // RRSP withdrawals are taxed
+  const gross = picture ? profile.income.grossAnnual : null;
+  const monthsLeft = 12 - Number(today.slice(5, 7));
+  const work = picture ? (picture.yours + picture.match.received) / 12 : 0;
+  const planned = picture ? profile.planned : {};
+  const usedRoom = { FHSA: 0, RRSP: 0, TFSA: 0 };
+
+  // Room left after what is still planned this year, at home and at work
+  const free = (type) => {
+    if (!room[type]) return 0;
+    const left = room[type].left - (planned[type] + (type === "RRSP" ? work : 0)) * monthsLeft - usedRoom[type];
+    if (type !== "FHSA") return left;
+    const deposits = sumAmounts(entries.filter((entry) => typeOf(entry.product) === "FHSA" && entry.amount > 0));
+    return Math.min(left, FHSA_LIFETIME - deposits - usedRoom.FHSA);
+  };
+
+  // The tax saved by an FHSA or RRSP contribution
+  let deducted = picture && picture.tax ? picture.yours + (planned.FHSA + planned.RRSP) * 12 : 0;
+  const deduct = (amount) => {
+    if (!picture.tax) return toCents(amount * taxRate / 100);
+    const before = estimateTakeHome(gross, profile.income.province, deducted).net;
+    deducted += amount;
+    return toCents(estimateTakeHome(gross, profile.income.province, deducted).net - before);
+  };
+  // The income that is above the lowest federal bracket
+  const aboveBracket = () => (picture && picture.tax
+    ? Math.max(0, estimateTakeHome(gross, profile.income.province, deducted).taxable - INCOME_TAX.federal.brackets[1][0]) : 0);
+  const limits = {
+    FHSA: () => free("FHSA"),
+    RRSP: () => (usesRrsp ? Math.min(free("RRSP"), aboveBracket()) : 0),
+    TFSA: () => free("TFSA")
+  };
+
+  // What to hold inside: a GIC with a known rate, and funds to compare
+  const inside = (type) => {
+    // Money for emergencies must not be locked in
+    const savings = isFundShort ? bestSavings(type) : null;
+    if (savings) return { ratePct: savings.ratePct, place: savings.institution, text: `${savings.product} at ${savings.ratePct}% (${savings.institution})`, etfs: [] };
+    const gic = bestGic(type, GIC_YEARS[chosen.horizon]);
+    return { ratePct: gic.ratePct, place: gic.institution, text: gicText(gic), etfs: etfsWith(STOCK_SHARES[chosen.horizon][chosen.risk]) };
+  };
+  const insideText = (choice) => (choice.etfs.length === 0 ? choice.text
+    : `${choice.text}, or an ETF from the list`);
+  const placeText = (type, choice) => `${type} at ${choice.place}` +
+    (choice.etfs.length > 0 ? ", or at a brokerage for ETFs" : "");
+  const insideSteps = (choice) => (choice.etfs.length === 0 ? [] : [
+    `For the GIC, open the account at ${choice.place}. For an ETF, open it at a brokerage with $0 trades: ${freeBrokerages()}.`,
+    chosen.horizon === "short" ? "A cash ETF is not covered by deposit insurance, and its rate changes. You need this money soon, so avoid stocks."
+      : "ETFs can fall as well as grow. Choose the share of stocks you could keep through a bad year."
+  ]);
+
+  if (canInvest) {
+    ["FHSA", "RRSP", "TFSA"].forEach((type) => {
+      const choice = inside(type);
+      const sent = take(limits[type](), fund, (account, amount) => {
+        const isDeducted = type !== "TFSA";
+        const oneTime = isDeducted ? deduct(amount) : 0;
+        // Outside, the interest is taxed. Inside, it is not.
+        const yearly = toCents(amount * (choice.ratePct - account.rate * (1 - taxRate / 100)) / 100);
+        const own = accounts.find((item) => item.type === type);
+        return {
+          id: `register-${type}`,
+          title: `Move ${dollars(amount)} into your ${type}`,
+          when: account.kind === "gic" && !account.isMatured ? maturityText(account) : undefined,
+          amount: `${dollars(amount)} of your ${dollars(room[type].left)} room`,
+          from: `${accountName(account)}, ${rateText(account)}`,
+          to: placeText(type, choice),
+          instrument: insideText(choice),
+          benefit: (isDeducted ? `Lowers your income tax by about ${dollars(oneTime)}, once. ` : "") +
+            `Earns about ${dollars(Math.max(0, yearly))} more a year after tax, with the ${choice.text.split(" at ")[0]}.`,
+          yearly: Math.max(0, yearly),
+          oneTime,
+          etfs: choice.etfs,
+          how: [
+            `Confirm your ${type} room in CRA My Account. Going over it costs 1% a month.`,
+            ...(type === "FHSA" ? ["You need to be a first-time home buyer to open one."] : []),
+            ...insideSteps(choice),
+            `Move the money, then click "I made this move" to log both sides.`
+          ],
+          move: { from: account.name, to: `your ${type}`, type, product: own ? own.name : type, amount, saved: isDeducted ? oneTime : Math.max(0, yearly) }
+        };
+      });
+      usedRoom[type] += sent.now + sent.later;
+    });
+  }
+  const registered = steps.splice(firstRegistered);
+
+  // ----- Better rate for the cash that is left -----
+  const ownBest = highestRate(cash.filter((item) => item.type !== "Chequing" && !item.isAssumed && !item.isMatured), (item) => item.rate);
+  const usesOwn = ownBest !== null && ownBest.rate >= best.ratePct;
+  const target = usesOwn ? ownBest.rate : best.ratePct;
+  cash.forEach((account) => {
+    if (account.type === "Chequing" && needsExpenses) return;
+    const amount = Math.floor(available(account));
+    const gain = extraFromRate(amount, account.rate, target, 1);
+    if (amount < SMALLEST_MOVE || gain < SMALLEST_GAIN) return;
+    const place = usesOwn ? accountName(ownBest) : `${best.product} at ${best.institution}`;
+    steps.push({
+      id: "better-rate",
+      title: `Move ${dollars(amount)} to a ${target}% savings account`,
+      amount: dollars(amount),
+      from: `${accountName(account)}, ${rateText(account)}`,
+      to: place,
+      instrument: `Savings account at ${target}%. You can take the money out at any time.`,
+      benefit: `Earns ${dollars(gain)} more in the first year, and ${dollars(extraFromRate(amount, account.rate, target, 3))} over 3 years, before tax.`,
+      yearly: gain,
+      how: [
+        ...(usesOwn ? [] : [`Open the account online with ${best.institution} and link your bank.`]),
+        "Move a small amount first. When it arrives, move the rest.",
+        ...(amount > INSURED_LIMIT ? [`Deposit insurance covers ${dollars(INSURED_LIMIT)} per category at each bank, so split a larger amount.`] : []),
+        ...(isFundShort || needsExpenses ? [] : [`Your emergency fund (${dollars(fund)}) stays easy to reach.`]),
+        usesOwn ? "Click \"I made this move\" to log both sides." : "Then update the bank and rate in your account details."
+      ],
+      ...(usesOwn ? { move: { from: account.name, to: ownBest.name, type: "account", product: ownBest.name, amount, saved: gain } }
+        : { editAccount: account.name })
+    });
+  });
+  steps.push(...registered);
+
+  // ----- 7. Money already inside accounts -----
+  accounts.forEach((account) => {
+    // Cash, or a GIC that ended, inside a TFSA, RRSP or FHSA
+    if (account.isRegistered && (account.kind === "cash" || account.kind === "gic")) {
+      const choice = inside(account.type);
+      const gain = extraFromRate(account.balance, account.rate, choice.ratePct, 1);
+      if (gain < SMALLEST_GAIN) return;
+      const isLater = account.kind === "gic" && !account.isMatured;
+      (isLater ? later : steps).push({
+        id: "inside-cash",
+        title: `Put ${dollars(account.balance)} to work inside your ${account.type}`,
+        when: isLater ? maturityText(account) : undefined,
+        amount: dollars(account.balance),
+        from: `${accountName(account)}, ${rateText(account)}`,
+        to: `The same type of account: ${placeText(account.type, choice)}`,
+        instrument: insideText(choice),
+        benefit: `Earns ${dollars(gain)} more in the first year with the ${choice.text.split(" at ")[0]}, tax-sheltered.`,
+        yearly: gain,
+        etfs: choice.etfs,
+        how: [
+          `Do not withdraw the money. Ask the new place for a direct ${account.type} transfer, which does not use room.`,
+          "Ask your current bank about a transfer fee. Many places pay it back.",
+          ...insideSteps(choice),
+          "Then update the details of this account."
+        ],
+        editAccount: account.name
+      });
     }
 
-    const steps = makeElement("ol");
-    ["Check that this Savings or GIC is not already inside a TFSA, RRSP or FHSA. If it is, leave it: taking it out can cost tax or room.",
-      "Confirm your room in CRA My Account and your own records. Going over it costs 1% a month.",
-      "Ask your bank about fees and the maturity date before you move a GIC.",
-      "Make the move at your bank. Then click \"I made this move\", so both sides are logged here."
-    ].forEach((step) => steps.appendChild(makeElement("li", step)));
-    parts.push(makeElement("h3", "Before and after you move it"), steps);
+    // A fund with a high fee
+    if (account.kind === "invested" && (account.holding === "fund" || account.merPct !== null)) {
+      const fee = account.merPct ?? DEFAULT_FUND_FEE;
+      const gain = feeSaving(account.balance, fee, lowFee(), 1);
+      if (gain < SMALLEST_GAIN) return;
+      const soon = chosen.horizon === "short" ? bestGic(account.type, 1) : null;
+      steps.push({
+        id: "fund-fee",
+        title: `Cut the fee on ${dollars(account.balance)} in ${account.name}`,
+        amount: dollars(account.balance),
+        from: `${accountName(account)}, ${fee}% yearly fee${account.merPct === null ? " (assumed)" : ""}`,
+        to: account.isRegistered ? `The same type of account (${account.type}) at a brokerage with $0 trades` : "A brokerage account with $0 trades",
+        instrument: `All-in-one ETF with a fee of about ${lowFee()}%, from the list`,
+        benefit: `Saves about ${dollars(gain)} in fees each year, and ${dollars(feeSaving(account.balance, fee, lowFee(), 3))} over 3 years.`,
+        yearly: gain,
+        etfs: etfsWith([40, 60, 80, 100]),
+        how: [
+          "Find the share of stocks in your fund today. Compare it with ETFs that have about the same share.",
+          account.isRegistered ? `Ask the new place for a direct ${account.type} transfer. Do not withdraw the money.`
+            : "Selling outside a registered account can mean tax on the gain. Check that first.",
+          `Brokerages with $0 trades: ${freeBrokerages()}.`,
+          "Ask about fees for selling the fund or moving the account.",
+          ...(soon ? [`If you need this money within 3 years, compare it with a ${gicText(soon)} instead.`] : [])
+        ],
+        editAccount: account.name
+      });
+    }
+  });
+
+  // ----- 8. The monthly surplus -----
+  if (canInvest && !surplusUse && monthlyLeft >= 10) {
+    const [startYear] = picture.plan.startMonth.split("-").map(Number);
+    const facts = TAX_FACTS[startYear];
+    const isNewYear = startYear > Number(today.slice(0, 4));
+    let rest = Math.floor(monthlyLeft);
+    // Room for the next 12 months, without what is already planned. The new year's limit counts only if it starts next month.
+    const yearRoom = (type) => {
+      if (!room[type]) return 0;
+      const added = isNewYear && facts ? { FHSA: facts.fhsaLimit, TFSA: facts.tfsaLimit, RRSP: Math.min(facts.rrspLimit, (gross || 0) * 0.18) }[type] : 0;
+      const lifetime = type === "FHSA" ? free("FHSA") + added : Infinity;
+      return Math.min(lifetime, room[type].left + added - usedRoom[type] - (planned[type] + (type === "RRSP" ? work : 0)) * 12);
+    };
+    ["FHSA", "RRSP", "TFSA", "Savings"].forEach((type) => {
+      let most = Infinity;
+      if (type !== "Savings") most = yearRoom(type) / 12;
+      if (type === "RRSP") most = usesRrsp ? Math.min(most, aboveBracket() / 12) : 0;
+      const amount = Math.floor(Math.min(rest, most));
+      if (amount < 10) return;
+      rest -= amount;
+      const isDeducted = type === "FHSA" || type === "RRSP";
+      const choice = type === "Savings" ? { ratePct: target, place: usesOwn ? accountName(ownBest) : best.institution, text: `Savings account at ${target}%`, etfs: [] } : inside(type);
+      const oneTime = isDeducted ? deduct(amount * 12) : 0;
+      const yearly = firstYearInterest(amount, choice.ratePct);
+      steps.push({
+        id: `monthly-${type}`,
+        title: `Send ${dollars(amount)} a month to ${type === "Savings" ? "savings" : `your ${type}`}`,
+        when: "Each month",
+        amount: `${dollars(amount)} a month, ${dollars(amount * 12)} a year`,
+        from: "Your monthly surplus",
+        to: type === "Savings" ? choice.place : placeText(type, choice),
+        instrument: insideText(choice),
+        benefit: (isDeducted ? `Lowers your income tax by about ${dollars(oneTime)} for the year. ` : "") +
+          `Earns about ${dollars(yearly)} in the first year at ${choice.ratePct}%.`,
+        yearly,
+        oneTime,
+        etfs: choice.etfs,
+        how: [
+          ...(type === "Savings" ? ["Check CRA My Account for unused TFSA, RRSP or FHSA room, and add it to your profile."]
+            : [`Confirm your ${type} room in CRA My Account.`]),
+          ...insideSteps(choice),
+          "Set up an automatic transfer for the day after payday.",
+          "Add it to your planned contributions in your profile."
+        ]
+      });
+    });
   }
 
-  if (missing.length > 0) {
-    parts.push(makeElement("p", `Not included, because the room is not filled in: ${missing.join(", ")}.`, "hint"), toRoom("Add contribution room"));
-  } else if (isRoomOld(today)) {
-    parts.push(makeElement("p", "⚠ Your room is from an earlier year. Update it to include this year's new RRSP and FHSA room.", "hint"), toRoom("Update contribution room"));
+  // ----- GICs outside registered accounts: a better rate when they end -----
+  gics.forEach((account) => {
+    const gic = bestGic(account.type, GIC_YEARS[chosen.horizon]);
+    const amount = Math.floor(account.left);
+    const gain = extraFromRate(amount, account.rate, gic.ratePct, 1);
+    if (amount < SMALLEST_MOVE || gain < SMALLEST_GAIN) return;
+    later.push({
+      id: "gic-renewal",
+      title: `Compare rates before you renew ${dollars(amount)}`,
+      when: maturityText(account),
+      amount: dollars(amount),
+      from: `${accountName(account)}, ${rateText(account)}`,
+      to: gic.institution,
+      instrument: gicText(gic),
+      benefit: `Earns ${dollars(gain)} more in the first year, before tax, if rates stay the same.`,
+      yearly: gain,
+      how: [
+        "Tell your bank not to renew it automatically. Many GICs renew at a lower rate.",
+        "Check the rates again two weeks before the date.",
+        "Then update the rate and maturity date here."
+      ],
+      editAccount: account.name
+    });
+  });
+
+  const active = steps.filter((step) => !step.isWaiting);
+  return {
+    today, picture, accounts, steps, later, chosen, room, taxRate, essentials, fund, logged, hasDebtLeft, needsExpenses, isShort,
+    yearly: toCents(active.reduce((total, step) => total + (step.yearly || 0), 0)),
+    oneTime: toCents(active.reduce((total, step) => total + (step.oneTime || 0), 0)),
+    cashLeft: totalOf(cash)
+  };
+}
+
+function maturityText({ maturityDate }) {
+  return maturityDate ? `On ${longDate(maturityDate)}` : "When it matures (add the date)";
+}
+
+// The moves in the shape that skills read (specs/007)
+function planMoves(list) {
+  return list.filter((step) => step.move).map((step) => step.move);
+}
+
+function moveText({ from, to, type, amount }) {
+  const dollars = wholeDollars.format(amount);
+  return type === "debt" ? `Use ${dollars} from ${from} to pay down ${to}` : `Move ${dollars} from ${from} to ${to}`;
+}
+
+// ----- Questions about missing information -----
+//
+// Each question is { label, hint, input, rule, apply }. "apply" writes the answer in a draft
+// copy of the saved data, so nothing changes until every answer is checked.
+
+function makeSelect(options, value) {
+  const select = makeElement("select");
+  select.add(new Option("Choose one", ""));
+  Object.entries(options).forEach(([key, text]) => select.add(new Option(text, key)));
+  select.value = value ?? "";
+  return select;
+}
+
+function makeInput(type, value, listId) {
+  const input = makeElement("input");
+  input.type = type;
+  if (type === "number") {
+    input.step = "any";
+    input.min = 0;
   }
+  if (type === "text") input.maxLength = 40;
+  if (listId) input.setAttribute("list", listId);
+  input.value = value ?? "";
+  return input;
+}
+
+// The questions about one account. With "onlyMissing", leave out what is already known.
+function getAccountQuestions(account, onlyMissing) {
+  const { name } = account;
+  const details = findDetails(name);
+  const isKnown = (key) => (details[key] ?? null) !== null;
+  const questions = [];
+  const ask = (key, label, input, hint) => {
+    if (onlyMissing && isKnown(key)) return;
+    questions.push({
+      label, hint, input, rule: DETAIL_FIELDS[key], group: name,
+      apply: (draft, value) => { draft.details[name] = { ...draft.details[name], [key]: value }; }
+    });
+  };
+  if (!ACCOUNT_KINDS.includes(name)) {
+    ask("type", "Type of account", makeSelect(Object.fromEntries(ACCOUNT_KINDS.map((kind) => [kind, kind])), details.type));
+  }
+  ask("institution", "Bank or company", makeInput("text", details.institution, "bank-names"));
+  if (account.type !== "Chequing" || !onlyMissing) {
+    if (!(onlyMissing && account.type === "GIC")) ask("holding", "What it holds", makeSelect(HOLDINGS, details.holding));
+  }
+  if (account.kind !== "invested" || !onlyMissing) {
+    ask("ratePct", "Interest rate (% a year)", makeInput("number", details.ratePct),
+      account.isAssumed && account.rate !== null ? `Using ${account.rate}% until you fill this in.` : "Leave empty for funds and stocks.");
+  }
+  if (account.kind === "gic" || !onlyMissing) ask("maturityDate", "GIC maturity date", makeInput("date", details.maturityDate));
+  if (account.holding === "fund" || !onlyMissing) {
+    ask("merPct", "Fund fee, or MER (% a year)", makeInput("number", details.merPct),
+      account.holding === "fund" && !isKnown("merPct") ? `Using ${DEFAULT_FUND_FEE}% until you fill this in.` : "Shown as MER in the fund facts.");
+  }
+  return questions;
+}
+
+// Everything that would make the plan more exact
+function getMissingQuestions(plan) {
+  const questions = plan.accounts.flatMap((account) => getAccountQuestions(account, true));
+  debts.filter((debt) => debt.balance > 0 && !debt.institution).forEach((debt) => questions.push({
+    label: "Bank or company", group: debt.label, input: makeInput("text", "", "bank-names"), rule: DEBT_FIELDS.institution,
+    apply: (draft, value) => { draft.debts = draft.debts.map((item) => (item.id === debt.id ? { ...item, institution: value } : item)); }
+  }));
+  if (!profile) return questions;
+
+  const ask = (label, input, rule, hint, apply) => questions.push({
+    label, input, rule, hint, group: "You",
+    apply: (draft, value) => apply(draft.profile, value)
+  });
+  const saved = profile.plan || {};
+  if (profile.income.grossAnnual === null) {
+    ask("Yearly pay before tax ($)", makeInput("number"), PROFILE_FIELDS["income.grossAnnual"], `Using a ${EXAMPLE_TAX_RATE}% tax rate until you fill this in.`,
+      (draft, value) => { draft.income.grossAnnual = value; });
+  }
+  if (profile.monthlyExpenses <= 0) {
+    ask("Monthly living expenses ($)", makeInput("number"), PROFILE_FIELDS.monthlyExpenses, "Without this, the plan cannot tell what you need for emergencies.",
+      (draft, value) => { draft.monthlyExpenses = value; });
+  }
+  const askPlan = (key, label, input, hint) => {
+    if ((saved[key] ?? null) === null) ask(label, input, PROFILE_FIELDS[`plan.${key}`], hint, (draft, value) => { draft.plan = { ...draft.plan, [key]: value }; });
+  };
+  askPlan("emergencyMonths", "Emergency fund (months of expenses)", makeInput("number"), `Using ${BUFFER_MONTHS} months until you fill this in.`);
+  askPlan("goal", "Main goal", makeSelect(GOALS));
+  askPlan("horizon", "When you need this money", makeSelect(HORIZONS), "Using under 3 years, the most careful choice, until you fill this in.");
+  askPlan("risk", "Comfort with ups and downs", makeSelect(RISKS), "Using medium until you fill this in.");
+
+  // Typing room here means "today", so the other amounts are brought up to today too
+  const room = getRoom(plan.today);
+  const isEasy = !isRoomOld(plan.today) && Object.values(room).every((item) => item.over === 0);
+  const usesFhsa = saved.goal === "home" || plan.accounts.some((account) => account.type === "FHSA");
+  if (isEasy) {
+    ROOM_INPUTS.filter(([, type]) => !room[type] && (type !== "FHSA" || usesFhsa)).forEach(([, type]) => {
+      ask(`${type} room today ($)`, makeInput("number"), ROOM_FIELDS[type], `From CRA My Account. No money goes to your ${type} in this plan until you fill this in.`,
+        (draft, value) => {
+          const others = Object.fromEntries(ROOM_INPUTS.map(([, other]) => [other, room[other] ? room[other].left : null]));
+          draft.room = { ...others, ...draft.newRoom, [type]: value, date: plan.today, savedAt: Date.now() };
+          draft.newRoom = { ...draft.newRoom, [type]: value };
+        });
+    });
+  }
+  return questions;
+}
+
+// Read the answers. Returns { draft, count, problems }. With "canClear", an empty answer removes the old one.
+function readAnswers(questions, canClear) {
+  const draft = {
+    details: Object.fromEntries(accountDetails.map((item) => [item.product, item])),
+    debts,
+    profile: profile && JSON.parse(JSON.stringify(profile))
+  };
+  const problems = [];
+  let count = 0;
+  questions.forEach(({ label, group, input, rule, apply }) => {
+    const text = input.value.trim();
+    // A number or date the browser cannot read looks empty, so ask the browser
+    if (input.validity.badInput) {
+      problems.push(`${group}, "${label}": this is not complete.`);
+      return;
+    }
+    if (text === "" && !canClear) return;
+    const value = text === "" ? null : input.type === "number" ? Number(text) : text;
+    const problem = value === null ? "" : findProblem(value, rule);
+    if (problem) problems.push(`${group}, "${label}" ${problem}.`);
+    else apply(draft, value);
+    count++;
+  });
+  if (draft.profile) delete draft.profile.newRoom;
+  if (draft.profile && problems.length === 0) problems.push(...checkProfileRules(draft.profile));
+  return { draft, count, problems };
+}
+
+function detailsList(draft) {
+  return Object.entries(draft.details).map(([product, item]) => ({ ...item, product }));
+}
+
+// Questions side by side, in one part for each account. Only the first part starts open.
+function makeQuestionFields(questions) {
+  return [...new Set(questions.map((item) => item.group))].map((group, index) => {
+    const part = makeElement("details");
+    part.open = index === 0;
+    const fields = makeElement("div", undefined, "sim-fields");
+    questions.filter((item) => item.group === group).forEach(({ label, hint, input }) => {
+      const field = makeElement("label", label);
+      field.appendChild(input);
+      if (hint) field.appendChild(makeElement("small", hint));
+      fields.appendChild(field);
+    });
+    const count = questions.filter((item) => item.group === group).length;
+    part.append(makeElement("summary", `${group} (${count})`), fields);
+    return part;
+  });
+}
+
+function showMissing(plan) {
+  const box = byId("plan-missing");
+  const parts = [];
+  if (!profile) parts.push(makeElement("p", "Save your profile first: your province, pay and monthly expenses."), makeButton("Go to your profile", () => goTo("profile", "profile-form"), "small"));
+  if (entries.length === 0) parts.push(makeElement("p", "Add your accounts and balances, or import a statement."), makeButton("Add an account", () => goTo("accounts", "entry-form"), "small"));
+
+  const questions = getMissingQuestions(plan);
+  const count = questions.length + (profile ? 0 : 1) + (entries.length === 0 ? 1 : 0);
+  byId("missing-title").textContent = count === 0 ? "Missing information: none" : `Missing information needed for exact math (${count})`;
+  if (questions.length > 0) {
+    const form = makeElement("form");
+    form.noValidate = true;
+    const problemBox = makeElement("div", undefined, "message");
+    problemBox.setAttribute("role", "status");
+    const button = makeElement("button", "Save and update my plan");
+    form.append(...makeQuestionFields(questions), button, problemBox);
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const { draft, count: answers, problems } = readAnswers(questions, false);
+      if (answers === 0 && problems.length === 0) problems.push("Fill in at least one answer.");
+      if (problems.length > 0) {
+        showProblems(problemBox, "Please fix this before saving:", problems);
+        return;
+      }
+      const newDetails = detailsList(draft);
+      save(DETAILS_KEY, newDetails);
+      accountDetails = newDetails;
+      if (debts.length > 0) save(DEBTS_KEY, draft.debts);
+      debts = draft.debts;
+      if (draft.profile) save(PROFILE_KEY, draft.profile);
+      profile = draft.profile;
+      fillProfileForm();
+      showEverything();
+      byId("plan-message").textContent = `${answers} ${answers === 1 ? "answer" : "answers"} saved. Your plan is up to date.`;
+      byId("plan-message").focus();
+    });
+    parts.push(makeElement("p", "Answer what you know. Until then, the plan uses careful assumptions, shown under each question.", "hint"), form);
+  }
+  if (profile && isRoomOld(plan.today)) {
+    parts.push(makeElement("p", "⚠ Your contribution room is from an earlier year. Update it to include this year's new RRSP and FHSA room.", "hint"),
+      makeButton("Update contribution room", () => goTo("profile", "p-room")));
+  }
+  if (parts.length === 0) parts.push(makeElement("p", "✅ The plan has everything it needs.", "good"));
   box.replaceChildren(...parts);
 }
+
+// ----- Account details in the Accounts view -----
+
+function showAccountDetails(plan) {
+  const rows = plan.accounts.map((account) => {
+    const edit = makeButton("Edit", () => openDetailsDialog(account.name));
+    edit.setAttribute("aria-label", `Edit the details of ${account.name}`);
+    const isCash = account.rate !== null;
+    return {
+      cells: [account.name, account.institution || "—", account.holding ? HOLDINGS[account.holding] : "—",
+        amountCell(isCash && !account.isAssumed ? `${account.rate}%` : account.merPct !== null ? `${account.merPct}% fee` : "—"),
+        account.maturityDate || "—", edit]
+    };
+  });
+  byId("account-details").replaceChildren(rows.length > 0
+    ? makeTable(["Account", "Bank or company", "Holds", amountHeading("Rate or fee"), "GIC maturity", ""], rows)
+    : makeElement("p", "Your accounts appear here once they have a balance.", "hint"));
+}
+
+let detailQuestions = [];
+
+function openDetailsDialog(name) {
+  const account = getAccounts(todayLocal()).find((item) => item.name === name);
+  if (!account) return;
+  detailQuestions = getAccountQuestions(account, false);
+  byId("details-title").textContent = `Details of ${name}`;
+  byId("details-fields").replaceChildren(makeQuestionFields(detailQuestions)[0].querySelector(".sim-fields"));
+  byId("details-problem").replaceChildren();
+  byId("details-dialog").showModal();
+}
+
+byId("details-cancel").addEventListener("click", () => byId("details-dialog").close());
+
+byId("details-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const { draft, problems } = readAnswers(detailQuestions, true);
+  if (problems.length > 0) {
+    showProblems(byId("details-problem"), "Please fix this before saving:", problems);
+    return;
+  }
+  const newDetails = detailsList(draft);
+  save(DETAILS_KEY, newDetails);
+  accountDetails = newDetails;
+  byId("details-dialog").close();
+  showEverything();
+});
+
+// Suggest bank names while typing
+["TD", "RBC", "Scotiabank", "BMO", "CIBC", "National Bank", "Tangerine", "Simplii Financial", "EQ Bank", "Oaken Financial", "Wealthsimple", "Questrade", "Desjardins"]
+  .forEach((name) => byId("bank-names").appendChild(new Option(name, name)));
+
+// ----- The plan on screen -----
+
+function makeLink(text, url) {
+  const link = makeElement("a", text);
+  link.href = url;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  return link;
+}
+
+function isMarketOld(today) {
+  return daysBetween(MARKET.lastUpdated, today) > 30;
+}
+
+function showPlanSummary(plan) {
+  const cash = plan.accounts.filter((item) => item.isLiquid);
+  const erosion = cash.map((item) => cashErosion(item.balance, item.rate, MARKET.benchmarks.inflation.ratePct));
+  const losing = toCents(erosion.reduce((total, item) => total + Math.max(0, -item.real), 0));
+  const money0 = (value) => wholeDollars.format(value);
+  const months = plan.essentials > 0 ? plan.logged / plan.essentials : 0;
+  const grid = makeElement("div", undefined, "macro-grid four");
+  [
+    ["Possible gain each year", money0(plan.yearly), "If you do every step you can start now. Before tax on interest."],
+    ["Income tax you could save", money0(plan.oneTime), plan.oneTime > 0 ? "In the first year, from the FHSA and RRSP steps." : "No FHSA or RRSP step right now."],
+    ["Cash losing to inflation", `${money0(losing)} a year`, `At ${MARKET.benchmarks.inflation.ratePct}% inflation, after the interest you earn.`],
+    ["Emergency fund", plan.needsExpenses ? "—" : `${months.toFixed(1)} of ${plan.chosen.emergencyMonths} months`,
+      plan.needsExpenses ? "Fill in your monthly expenses to see this." : `${money0(plan.logged)} in cash outside registered accounts.`]
+  ].forEach(([title, value, note]) => grid.appendChild(makeMacroCard(
+    makeElement("h3", title), makeElement("p", value, "big"), makeElement("p", note, "hint"))));
+  const parts = [grid];
+  if (isMarketOld(plan.today)) {
+    parts.push(makeElement("p", `⚠ The bank rates here are from ${longDate(MARKET.lastUpdated)}. Check the current rate before you move money.`, "bad"));
+  }
+  byId("plan-summary").replaceChildren(...parts);
+}
+
+// ETFs side by side. The person chooses.
+function makeEtfTable(etfs) {
+  const table = makeStackTable(["ETF", "Stocks", "Yearly fee (MER)", "Payout", "Figures from"], etfs.map((item) => [
+    makeLink(item.ticker, item.source), item.stocksPct === 0 ? "None: cash" : `${item.stocksPct}%`, `${item.merPct}%`, item.yieldText, item.asOf]));
+  const box = makeElement("div");
+  box.append(makeElement("h5", "ETFs to compare"), table,
+    makeElement("p", "These are options, not a pick. Payouts use different methods, so do not compare them with each other. ETFs are not covered by deposit insurance.", "hint"));
+  return box;
+}
+
+// A table that becomes a list of blocks on phones. Cells are text or elements.
+function makeStackTable(headings, rows) {
+  const wrapper = makeTable(headings, rows.map((cells) => ({ cells })));
+  const table = wrapper.querySelector("table");
+  table.className = "guide-table";
+  [...table.tBodies[0].rows].forEach((row) => [...row.cells].forEach((cell, index) => { cell.dataset.label = headings[index]; }));
+  return wrapper;
+}
+
+function makeStepCard(step) {
+  const item = makeElement("li", undefined, "macro-card plan-step");
+  const heading = makeElement("h4", step.title);
+  if (step.when) heading.appendChild(makeElement("span", step.when, "tag"));
+  const facts = makeElement("dl");
+  [["Amount", step.amount], ["From", step.from], ["To", step.to], ["Use", step.instrument], ["Benefit", step.benefit]].forEach(([name, text]) =>
+    facts.append(makeElement("dt", name), makeElement("dd", text)));
+
+  const more = makeElement("details");
+  const how = makeElement("ol");
+  step.how.forEach((text) => how.appendChild(makeElement("li", text)));
+  more.append(makeElement("summary", step.etfs && step.etfs.length > 0 ? "How to do it, and ETFs to compare" : "How to do it"), how);
+  if (step.etfs && step.etfs.length > 0) more.appendChild(makeEtfTable(step.etfs));
+  item.append(heading, facts, more);
+
+  if (step.move) {
+    const button = makeButton("I made this move", () => openMoveDialog(step.move));
+    button.setAttribute("aria-label", `I made this move: ${moveText(step.move)}`);
+    item.appendChild(button);
+  } else if (step.editAccount) {
+    const button = makeButton("Update account details", () => openDetailsDialog(step.editAccount));
+    button.setAttribute("aria-label", `Update the details of ${step.editAccount}`);
+    item.appendChild(button);
+  }
+  return item;
+}
+
+function showPlanSteps(plan) {
+  const parts = [];
+  const makeList = (steps) => {
+    const list = makeElement("ol", undefined, "plan-steps");
+    steps.forEach((step) => list.appendChild(makeStepCard(step)));
+    return list;
+  };
+  if (plan.accounts.length === 0 && !plan.picture) {
+    parts.push(makeElement("p", "Your steps appear here once you add your profile and accounts.", "hint"));
+  } else {
+    if (plan.needsExpenses) parts.push(makeElement("p", "⚠ Your monthly living expenses are missing, so no money is moved into debts or registered accounts yet.", "bad"));
+    parts.push(plan.steps.length > 0 ? makeList(plan.steps)
+      : makeElement("p", "✅ No step is worth $10 a year or more right now, with what the app knows."));
+  }
+  if (plan.later.length > 0) {
+    parts.push(makeElement("h3", "When your GIC matures"),
+      makeElement("p", "Not counted in the totals above. Wait for the date, unless your bank lets you cash it early.", "hint"), makeList(plan.later));
+  }
+  byId("plan-steps").replaceChildren(...parts);
+}
+
+// ----- Where money leaks -----
+
+function showDiagnostic(plan) {
+  const cpi = MARKET.benchmarks.inflation.ratePct;
+  const exact = (value) => money.format(value);
+  const lines = [];
+  const { picture } = plan;
+
+  if (picture && picture.tax) {
+    const gross = profile.income.grossAnnual;
+    const average = (picture.tax.incomeTax / gross * 100).toFixed(1);
+    lines.push(["Income tax", `On ${wholeDollars.format(gross)} in ${picture.provinceName}, you pay about ${wholeDollars.format(picture.tax.incomeTax)} a year in federal and provincial tax. ` +
+      `That is ${average}% on average, and ${picture.tax.marginalRatePct}% on your next dollar. Each $1,000 in an RRSP or FHSA saves about ${wholeDollars.format(picture.tax.marginalRatePct * 10)}.`]);
+  }
+  plan.accounts.filter((item) => item.kind === "cash").forEach((item) => {
+    const { earned, lost, real } = cashErosion(item.balance, item.rate, cpi);
+    lines.push([accountName(item), `Your ${exact(item.balance)} at ${rateText(item)} earns ${exact(earned)} a year, while ${cpi}% inflation takes ${exact(lost)}. ` +
+      (real < 0 ? `You lose ${exact(-real)} a year in buying power.` : `You gain ${exact(real)} a year in buying power.`)]);
+  });
+  debts.filter((debt) => debt.balance > 0 && debt.apr > 0).forEach((debt) => {
+    lines.push([debt.label, `Your ${exact(debt.balance)} at ${debt.apr}% APR costs about ${exact(debt.balance * debt.apr / 100)} a year in interest at today's balance.`]);
+  });
+  plan.accounts.filter((item) => item.kind === "invested" && (item.holding === "fund" || item.merPct !== null)).forEach((item) => {
+    const fee = item.merPct ?? DEFAULT_FUND_FEE;
+    lines.push([accountName(item), `A ${fee}% fee${item.merPct === null ? " (assumed)" : ""} on ${exact(item.balance)} costs ${exact(item.balance * fee / 100)} a year, in good years and bad.`]);
+  });
+  const progress = goalProgress(plan);
+  if (progress) lines.push(["Retirement goal", progress]);
+
+  const list = makeElement("ul", undefined, "plan-lines");
+  lines.forEach(([title, text]) => {
+    const item = makeElement("li");
+    item.append(makeElement("strong", title), makeElement("p", text));
+    list.appendChild(item);
+  });
+  byId("plan-diagnostic").replaceChildren(lines.length > 0 ? list : makeElement("p", "Add your profile, accounts and debts to see this.", "hint"));
+}
+
+// "At $500 a month, you could have about ..." Null until there are goals and a profile.
+function goalProgress(plan) {
+  if (!goals || !plan.picture) return null;
+  const { picture, today } = plan;
+  const atWork = (picture.yours + picture.match.received) / 12;
+  const monthly = toCents(picture.plannedMonthly + atWork) || getRecentSaving(today).monthly;
+  const info = {
+    savedForGoal: toCents(plan.accounts.filter((item) => item.type !== "Chequing").reduce((total, item) => total + item.balance, 0)),
+    yearsLeft: Math.max(1, goals.retirementAge - goals.currentAge),
+    year: Number(today.slice(0, 4))
+  };
+  const rate = profile.assumptions.returnPct;
+  const [low, middle, high] = [rate - RETURN_RANGE, rate, rate + RETURN_RANGE].map((value) => wholeDollars.format(valueInTodaysDollars(info, monthly, value)));
+  return `At ${wholeDollars.format(monthly)} a month, you could have about ${middle} in ${info.yearsLeft} year${info.yearsLeft === 1 ? "" : "s"}, in today's dollars ` +
+    `(${low} to ${high} if returns are ${rate - RETURN_RANGE}% or ${rate + RETURN_RANGE}% instead of ${rate}%). Your target is ${wholeDollars.format(goals.targetAmount)}.`;
+}
+
+// ----- Compare what you have with the alternatives -----
+
+function showPlanComparison(plan) {
+  const rows = [];
+  const add = (account, balance, other, otherRate, gains, action) => rows.push([
+    `${accountName(account)}: ${wholeDollars.format(balance)} at ${account.kind === "invested" ? `${account.merPct ?? DEFAULT_FUND_FEE}% fee` : rateText(account)}`,
+    other, otherRate, money.format(gains[0]), money.format(gains[1]), action]);
+
+  plan.accounts.forEach((account) => {
+    if (account.kind === "invested") {
+      if (account.holding !== "fund" && account.merPct === null) return;
+      const fee = account.merPct ?? DEFAULT_FUND_FEE;
+      if (fee <= lowFee()) return;
+      add(account, account.balance, "All-in-one ETFs", `about ${lowFee()}% MER`,
+        [1, 3].map((years) => feeSaving(account.balance, fee, lowFee(), years)), "Compare funds with the same share of stocks");
+      return;
+    }
+    if (account.kind === "unknown") return;
+    const isGic = account.kind === "gic";
+    // Chequing keeps one month of essentials
+    const balance = account.type === "Chequing" ? Math.max(0, account.balance - plan.essentials) : account.balance;
+    if (balance < SMALLEST_MOVE) return;
+    const gic = isGic || account.isRegistered ? bestGic(account.type, GIC_YEARS[plan.chosen.horizon]) : null;
+    const savings = bestSavings(account.type);
+    const rate = gic ? gic.ratePct : savings.ratePct;
+    const name = gic ? `${gic.institution}, ${gic.years}-year GIC` : `${savings.institution}, ${savings.product}`;
+    if (rate <= account.rate) {
+      add(account, balance, "None better in our list", "—", [0, 0], "Keep it");
+      return;
+    }
+    let action = "Open it and move the money";
+    if (account.isRegistered) action = "Ask for a direct transfer";
+    if (isGic && !account.isMatured) action = `${maturityText(account)}: do not renew automatically`;
+    add(account, balance, name, `${rate}%`, [1, 3].map((years) => extraFromRate(balance, account.rate, rate, years)), action);
+  });
+
+  const parts = rows.length === 0 ? [makeElement("p", "Add your accounts, and say what each one holds, to compare them.", "hint")] : [
+    makeStackTable(["Current account and rate", "Alternative", "Rate or MER", "Extra in 1 year", "Extra over 3 years", "What to do"], rows),
+    makeElement("p", "Each row compares the whole balance, before tax, at today's rates. The steps above split the same money, so do not add the two together.", "hint")
+  ];
+  if (plan.accounts.some((item) => item.isLiquid)) {
+    parts.push(makeElement("h4", "Short offers for new clients"),
+      makeElement("p", `${MARKET.promos.map((item) => `${item.institution}: ${item.text}`).join(". ")}. ` +
+        "After that, the rate usually drops below 1%. They are not used in the plan.", "hint"));
+  }
+  byId("plan-compare").replaceChildren(...parts);
+}
+
+// ----- What the economy means for these accounts -----
+//
+// Every line must use the person's own amounts. If there is none, there is no line.
+function showPlanMacro(plan) {
+  const { policyRate, inflation } = MARKET.benchmarks;
+  const lines = [];
+  const exact = (value) => wholeDollars.format(value);
+  const change = 0.5;
+  const cash = plan.accounts.filter((item) => item.kind === "cash" && item.rate > 0);
+  const total = toCents(cash.reduce((sum, item) => sum + item.balance, 0));
+
+  if (total * change / 100 >= 1) {
+    lines.push(`If the Bank of Canada cuts its rate by ${change}% and your bank follows, your ${exact(total)} in savings earns about ${exact(total * change / 100)} less a year. If it raises it, about the same amount more.`);
+  }
+  plan.accounts.filter((item) => item.kind === "gic").forEach((item) => {
+    lines.push(`${accountName(item)}: a renewal rate ${change}% lower would pay ${exact(item.balance * change / 100)} less a year on your ${exact(item.balance)}` +
+      (item.maturityDate ? `. It matures on ${longDate(item.maturityDate)}.` : ". Add the maturity date to see when this matters."));
+  });
+  // Credit cards almost never follow the policy rate
+  debts.filter((debt) => debt.balance > 0 && debt.apr < 15).forEach((debt) => {
+    lines.push(`${debt.label}: if its rate is variable, each ${change}% rise adds about ${exact(debt.balance * change / 100)} a year to your ${exact(debt.balance)}. A fixed rate changes only at renewal.`);
+  });
+  if (profile && profile.monthlyExpenses > 0) {
+    lines.push(`At ${inflation.ratePct}% inflation, your ${exact(profile.monthlyExpenses)} of monthly expenses would cost about ${exact(profile.monthlyExpenses * 12 * inflation.ratePct / 100)} more over the next year.`);
+  }
+  if (profile && profile.income.grossAnnual) {
+    const { grossAnnual, raisePct } = profile.income;
+    const real = grossAnnual * (raisePct - inflation.ratePct) / 100;
+    lines.push(real < 0
+      ? `With a ${raisePct}% raise, your ${exact(grossAnnual)} salary falls behind prices by about ${exact(-real)} a year. Matching inflation takes a raise of ${exact(grossAnnual * inflation.ratePct / 100)}.`
+      : `With a ${raisePct}% raise, your ${exact(grossAnnual)} salary gains about ${exact(real)} a year on prices.`);
+  }
+  const list = makeElement("ul", undefined, "plan-lines");
+  lines.forEach((text) => list.appendChild(makeElement("li", text)));
+  const next = policyRate.next >= plan.today ? ` Next decision: ${longDate(policyRate.next)}.` : "";
+  byId("plan-macro").replaceChildren(...(lines.length > 0
+    ? [list, makeElement("p", `Policy rate ${policyRate.ratePct}% since ${longDate(policyRate.asOf)}.${next} Inflation ${inflation.ratePct}% in ${inflation.period}.`, "hint")]
+    : [makeElement("p", "Add your accounts, debts or pay to see this.", "hint")]));
+}
+
+// ----- Sources, assumptions and dates -----
+
+function showPlanSources(plan) {
+  const { chosen, picture } = plan;
+  const assumed = plan.accounts.filter((item) => item.isAssumed && item.rate !== null);
+  const unknown = plan.accounts.filter((item) => item.kind === "unknown");
+  const saved = (profile && profile.plan) || {};
+  const assumptions = [
+    ...assumed.map((item) => `${accountName(item)}: ${item.rate}% interest, because the rate is missing.`),
+    ...plan.accounts.filter((item) => item.holding === "fund" && item.merPct === null).map((item) => `${accountName(item)}: a ${DEFAULT_FUND_FEE}% fund fee, because it is missing.`),
+    ...unknown.map((item) => `${accountName(item)}: left out, because the app does not know what it holds.`),
+    ...(saved.emergencyMonths ? [] : [`Emergency fund: ${chosen.emergencyMonths} months of essentials.`]),
+    ...(saved.horizon ? [] : ["Time: you need the money within 3 years, so no RRSP and no stock funds."]),
+    ...(saved.risk ? [] : ["Comfort with ups and downs: medium."]),
+    ...(picture && picture.tax ? [`Tax: ${INCOME_TAX.year} federal and ${picture.provinceName} rates with basic credits only.`] : [`Tax: an example rate of ${EXAMPLE_TAX_RATE}%.`]),
+    "Rates stay the same. Interest is added once a year. ETF growth is never counted in a gain.",
+    "The app does not know your family situation, or if you can open an FHSA."
+  ];
+  const list = (items) => {
+    const element = makeElement("ul");
+    items.forEach((item) => {
+      const row = makeElement("li");
+      row.append(...(Array.isArray(item) ? item : [item]));
+      element.appendChild(row);
+    });
+    return element;
+  };
+  const seen = new Set();
+  const sources = [
+    ...Object.values(MARKET.benchmarks).map((item) => ({ ...item, text: `${item.name}: ${item.ratePct}%` })),
+    ...MARKET.savings.map((item) => ({ ...item, text: `${item.institution}, ${item.product}: ${item.ratePct}%${item.condition ? ` (${item.condition})` : ""}` })),
+    ...MARKET.gics.map((item) => ({ ...item, text: `${item.institution} GICs` })),
+    ...MARKET.brokerages.map((item) => ({ ...item, text: `${item.institution}: ${item.text}` })),
+    ...MARKET.etfs.map((item) => ({ ...item, text: `${item.ticker}: ${item.merPct}% MER` })),
+    ...MARKET.promos.map((item) => ({ ...item, text: `${item.institution} offer`, isOfficial: false }))
+  ].filter((item) => !seen.has(item.text) && seen.add(item.text));
+
+  const all = makeElement("details");
+  all.append(makeElement("summary", `All ${sources.length} rates and fees, with their pages`),
+    list(sources.map((item) => [makeLink(item.text, item.source), ` · ${item.asOf} · ${item.isOfficial ? "official page" : "other source"}`])));
+
+  byId("plan-sources").replaceChildren(
+    makeElement("p", `Rates last updated: ${longDate(MARKET.lastUpdated)}. The app does not update them by itself. After 30 days, it shows a warning.`),
+    makeElement("h4", "Assumptions in this plan"), list(assumptions),
+    makeElement("h4", "Rules it follows"),
+    makeElement("p", "Tax and contribution rules: Canada Revenue Agency and TaxTips.ca. Order of accounts, low fees and all-in-one ETFs: Ben Felix, Justin Bender and Canadian Couch Potato, as listed in SOURCES.md."),
+    all,
+    makeElement("p", "This is educational information made by fixed rules. It is not licensed financial, tax or legal advice, and no company pays to be listed.", "hint"));
+}
+
+function showOldAdvice() {
+  byId("old-advice-card").hidden = advice === null;
+  byId("old-advice").replaceChildren(...(advice ? [makeAdviceCard()] : []));
+}
+
+let planDate = todayLocal(); // the date used for the plan on screen
+
+function showPlan() {
+  const plan = getPlan(todayLocal());
+  planDate = plan.today;
+  showPlanSummary(plan);
+  showMissing(plan);
+  showPlanSteps(plan);
+  showDiagnostic(plan);
+  showPlanComparison(plan);
+  showPlanMacro(plan);
+  showPlanSources(plan);
+  showAccountDetails(plan);
+  showOldAdvice();
+}
+
+// A phone can keep the app open for days. Only a new day redraws the plan, so half-typed answers stay.
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && planDate !== todayLocal()) showEverything();
+});
 
 // ----- "I made this move" -----
 //
@@ -4469,7 +5544,7 @@ byId("move-cancel").addEventListener("click", () => byId("move-dialog").close())
 
 byId("move-form").addEventListener("submit", (event) => {
   event.preventDefault();
-  const { from, to, type, debtId } = openMove;
+  const { from, to, type, product, debtId } = openMove;
   const amount = toCents(Number(byId("move-amount").value));
   const date = byId("move-date").value;
   const debt = debts.find((item) => item.id === debtId);
@@ -4487,7 +5562,7 @@ byId("move-form").addEventListener("submit", (event) => {
 
   const id = Math.max(Date.now(), ...entries.map((entry) => entry.id + 1));
   const newEntries = [{ id, date, product: from, amount: -amount, previousBalance: null }];
-  if (type !== "debt") newEntries.push({ id: id + 1, date, product: type, amount, previousBalance: null });
+  if (type !== "debt") newEntries.push({ id: id + 1, date, product, amount, previousBalance: null });
 
   // Two things are saved for a debt. If the second one fails, the first one goes back.
   const debtsBefore = debts;
@@ -4510,9 +5585,9 @@ byId("move-form").addEventListener("submit", (event) => {
 
   byId("move-dialog").close();
   showEverything();
-  byId("move-message").textContent = `Logged: ${money.format(amount)} from ${from} to ${to}. You can change it in History` +
+  byId("plan-message").textContent = `Logged: ${money.format(amount)} from ${from} to ${to}. You can change it in History` +
     `${debt ? " and in your debts" : ""}.`;
-  byId("move-message").focus();
+  byId("plan-message").focus();
 });
 
 // ----- JSON for Claude skills -----
@@ -4521,6 +5596,7 @@ byId("move-form").addEventListener("submit", (event) => {
 function buildSnapshot() {
   const today = todayLocal();
   const picture = getPicture(today);
+  const plan = getPlan(today);
   const month = (item) => ({
     period: item.month, inflow: item.inflow, livingExpenses: item.expenses, debtPayments: item.debtPayments,
     contributions: item.contributions, net: item.net, debtLeft: item.debtLeft, savingsAdded: item.savingsAdded
@@ -4540,8 +5616,13 @@ function buildSnapshot() {
       ledger: ledger.dim_accounts.filter((item) => !isSample(item.account_id))
     },
     contributionRoom: { typed: profile && profile.room ? profile.room : null, leftNow: getRoom(today) },
-    moneyMoves: picture && getMoneyMoves(today).moves,
-    moneyMovesWhenGicMatures: picture && getMoneyMoves(today).laterMoves,
+    accountDetails,
+    moneyMoves: picture && planMoves(plan.steps),
+    moneyMovesWhenGicMatures: picture && planMoves(plan.later),
+    consultation: {
+      ratesLastUpdated: MARKET.lastUpdated, possibleGainPerYear: plan.yearly, possibleTaxSaving: plan.oneTime,
+      steps: plan.steps.map(({ id, title, amount, from, to, instrument, benefit }) => ({ id, title, amount, from, to, instrument, benefit }))
+    },
     cashFlow36: picture && {
       startMonth: picture.plan.startMonth,
       assumptions: { inflationPct: picture.plan.inflationPct, returnPct: picture.plan.returnPct, raisePct: profile.income.raisePct },
@@ -4567,13 +5648,10 @@ byId("snapshot-export").addEventListener("click", async () => {
     : "Export cancelled.";
 });
 
-// ---------- Personalized Advice ----------
+// ---------- Earlier recommendations and shared assumptions ----------
 //
-// Picks one "best next action" with fixed rules, from what is already saved
-// (see specs/006/spec.md). The same data and date always give the same advice.
-//
-// Once per calendar month: the advice is saved with its month, such as "2026-12".
-// A new one is allowed only when today's month comes after the saved month.
+// The app used to save one recommendation a month. The plan above replaced it (specs/012),
+// but a saved recommendation can still be read.
 
 const ADVICE_KEY = "cfw_advice_v1";
 
@@ -4595,35 +5673,13 @@ const ADVICE_FIELDS = {
 // Assumptions used for estimates. Every card that uses one says so.
 const RETURN_RANGE = 2;             // also show results with returns 2 points lower and higher
 const EXAMPLE_TAX_RATE = 30;        // % marginal tax rate, used only when yearly pay is not filled in
-const BUFFER_MONTHS = 3;            // SOURCES.md: 3 to 6 months of essential expenses
-const EXAMPLE_INTEREST = 3;         // % a year, only an example
+const BUFFER_MONTHS = 3;            // SOURCES.md: 3 to 6 months of essential expenses. The profile can change it.
 const FHSA_LIFETIME = 40000;
 
 // ----- Dates -----
 
 function longDate(text) {
   return toLocalDate(text).toLocaleDateString("en-CA", { dateStyle: "long" });
-}
-
-// "2026-12" gives "2027-01-01"
-function firstOfNextMonth(monthText) {
-  const [year, month] = monthText.split("-").map(Number);
-  return month === 12 ? `${year + 1}-01-01` : `${year}-${String(month + 1).padStart(2, "0")}-01`;
-}
-
-// "YYYY-MM" text can be compared directly: later months are "larger"
-function canGenerateAdvice(savedAdvice, today) {
-  return savedAdvice === null || today.slice(0, 7) > savedAdvice.lastGeneratedMonth;
-}
-
-// The owner asked for extra recommendations in this month only: one with the latest
-// data, and one more after adding contribution room. In any other month, the normal limit applies.
-const ADVICE_REFRESH_MONTH = "2026-12";
-
-function canRefreshAdvice(savedAdvice, today) {
-  const hasNewRoom = Boolean(profile && profile.room) && savedAdvice !== null && !savedAdvice.usedRoom;
-  return savedAdvice !== null && (!savedAdvice.wasRefreshed || hasNewRoom) &&
-    today.slice(0, 7) === ADVICE_REFRESH_MONTH && savedAdvice.lastGeneratedMonth === ADVICE_REFRESH_MONTH;
 }
 
 // ----- Reading the numbers -----
@@ -4666,595 +5722,11 @@ function getRecentSaving(today) {
   return { recent, monthly: toCents(Math.max(0, sumAmounts(recent)) / 3) };
 }
 
-// Where the monthly surplus fits best: an FHSA you already have, then an RRSP
-// or a TFSA depending on your tax bracket, then savings.
-function chooseAccount(info, picture) {
-  // Room typed in the profile, without what the money moves would use
-  const known = (type) => info.room[type] && Math.max(0, info.room[type].left -
-    info.moneyMoves.moves.filter((move) => move.type === type).reduce((total, move) => total + move.amount, 0));
-  const { income, planned } = profile;
-  const [startYear, startMonth] = picture.plan.startMonth.split("-").map(Number);
-  const facts = TAX_FACTS[startYear];
-  const monthsLeft = 13 - startMonth;
-  const isHigherBracket = picture.tax !== null && picture.tax.taxable > INCOME_TAX.federal.brackets[1][0];
-  if (!facts) return { type: "Savings", monthly: picture.safeSurplus, isHigherBracket };
-
-  // Room that is left per month in the first year, after what you already planned
-  const roomFor = (type, limit) => {
-    const logged = sumAmounts(entries.filter((entry) =>
-      entry.product === type && entry.amount > 0 && entry.date.slice(0, 4) === String(startYear)));
-    // When next month is in a new year, the new limit comes on top of the room that is left
-    const total = known(type) === undefined ? limit - logged : known(type) + (startYear > info.year ? limit : 0);
-    return Math.floor(total / monthsLeft - planned[type]);
-  };
-  const work = (picture.yours + picture.match.received) / 12;
-  const rooms = {
-    FHSA: info.balances.FHSA === undefined && !info.room.FHSA ? 0 : roomFor("FHSA", Math.min(facts.fhsaLimit, FHSA_LIFETIME - info.fhsaTotal)),
-    TFSA: roomFor("TFSA", facts.tfsaLimit),
-    // Workplace contributions use RRSP room too
-    RRSP: income.grossAnnual ? roomFor("RRSP", Math.min(facts.rrspLimit, income.grossAnnual * 0.18) - picture.yours - picture.match.received) -
-      (info.room.RRSP && startYear === info.year ? Math.ceil(work) : 0) : 0
-  };
-  const order = isHigherBracket ? ["FHSA", "RRSP", "TFSA"] : ["FHSA", "TFSA", "RRSP"];
-  const type = order.find((name) => rooms[name] >= 10);
-  return type
-    ? { type, monthly: Math.min(picture.safeSurplus, rooms[type]), isHigherBracket }
-    : { type: "Savings", monthly: picture.safeSurplus, isHigherBracket };
-}
-
-// What a monthly amount grows to in 36 months
-function valueIn36Months(monthly) {
-  const rate = profile.assumptions.returnPct / 100 / 12;
-  let value = 0;
-  for (let month = 0; month < 36; month++) value = value * (1 + rate) + monthly;
-  return toCents(value);
-}
-
-// Everything the rules need to know
-function getAdviceInfo(today) {
-  const info = getOpportunityInfo();
-  const picture = getPicture(today);
-  const openingIds = findOpeningIds();
-  const sum = sumAmounts;
-
-  info.picture = picture;
-  info.room = getRoom(today);
-  info.moneyMoves = getMoneyMoves(today);
-  info.returnPct = profile.assumptions.returnPct;
-  info.taxRate = picture.tax ? picture.tax.marginalRatePct : EXAMPLE_TAX_RATE;
-  info.taxText = picture.tax
-    ? `your estimated ${info.taxRate}% tax rate in ${picture.provinceName}`
-    : `an example tax rate of ${EXAMPLE_TAX_RATE}%`;
-  info.bufferLeft = toCents(Math.max(0, picture.essentials * BUFFER_MONTHS - picture.plan.startingCash));
-
-  // The most expensive debt, and what to pay on top of the minimum
-  info.debt = picture.highDebts[0];
-  if (info.debt) {
-    // Planned contributions wait until this debt is gone. The employer plan is not touched.
-    info.debtExtra = picture.safeSurplus + Math.floor(picture.plannedMonthly);
-    info.debtNow = debtPayoff(info.debt);
-    info.debtFaster = debtPayoff(info.debt, info.debtExtra);
-  }
-
-  const { recent, monthly } = getRecentSaving(today);
-  info.recentSaving = monthly;
-  // The plan in the profile, with the employer's part. Without a plan, the pace from the entries.
-  const plannedTotal = toCents(picture.plannedMonthly + (picture.yours + picture.match.received) / 12);
-  info.monthlySaving = plannedTotal > 0 ? plannedTotal : monthly;
-
-  // Saving that went outside the registered accounts
-  const outside = recent.filter((entry) => !LIMITED_TYPES.includes(entry.product));
-  info.monthlyOutside = toCents(Math.max(0, sum(outside)) / 3);
-  info.outsideNames = [...new Set(outside.filter((entry) => entry.amount > 0).map((entry) => entry.product))];
-
-  // This year's new limits, compared with the deposits logged this year
-  info.limits = {};
-  if (info.facts) {
-    const limits = { TFSA: info.facts.tfsaLimit, FHSA: info.facts.fhsaLimit, RRSP: info.facts.rrspLimit };
-    LIMITED_TYPES.forEach((type) => {
-      const deposits = entries.filter((entry) =>
-        entry.product === type && entry.amount > 0 && entry.date.slice(0, 4) === String(info.year));
-      const logged = sum(deposits);
-      const certain = sum(deposits.filter((entry) => !openingIds.includes(entry.id)));
-      // Unused room typed in the ledger. Sample accounts do not count.
-      const olderRoom = Math.max(0, ...ledger.dim_accounts
-        .filter((item) => item.type === type && !isSample(item.account_id))
-        .map((item) => item.carryforward_room));
-      // The CRA allows 2,000 extra in an RRSP before the penalty tax starts
-      const allowed = limits[type] + olderRoom + (type === "RRSP" ? 2000 : 0);
-      info.limits[type] = {
-        limit: limits[type],
-        logged,
-        olderRoom,
-        left: toCents(Math.max(0, limits[type] - logged)),
-        over: toCents(Math.max(0, certain - allowed))
-      };
-      const room = info.room[type]; // typed in the profile: better than the yearly limit
-      if (room) {
-        info.limits[type].left = room.left;
-        info.limits[type].over = toCents(Math.max(0, room.over - (type === "RRSP" ? 2000 : 0)));
-      }
-    });
-  }
-  info.overType = LIMITED_TYPES.find((type) => info.limits[type] && info.limits[type].over > 0);
-  info.fhsaTotal = sum(entries.filter((entry) => entry.product === "FHSA" && entry.amount > 0));
-  info.fhsaLeft = info.limits.FHSA ? toCents(Math.max(0, Math.min(info.limits.FHSA.left, FHSA_LIFETIME - info.fhsaTotal))) : 0;
-
-  info.best = chooseAccount(info, picture);
-
-  // Progress to the retirement goal
-  info.savedForGoal = toCents(Object.entries(info.balances)
-    .filter(([name]) => name !== "Chequing")
-    .reduce((total, [, balance]) => total + balance, 0));
-  info.yearsLeft = Math.max(1, goals.retirementAge - goals.currentAge);
-  info.projected = valueInTodaysDollars(info, info.monthlySaving, info.returnPct);
-  info.projectedRange = [-RETURN_RANGE, RETURN_RANGE].map((change) => valueInTodaysDollars(info, info.monthlySaving, info.returnPct + change));
-
-  // What each extra $1,000 a month would add, then how much is needed to close the gap
-  const perThousand = valueInTodaysDollars(info, info.monthlySaving + 1000, info.returnPct) - info.projected;
-  info.perHundred = perThousand / 10;
-  info.gap = Math.max(0, goals.targetAmount - info.projected);
-  info.extraNeeded = Math.ceil(info.gap / perThousand * 1000);
-  // A first step of 10%, unless less is enough
-  info.step = Math.min(info.extraNeeded, Math.max(10, Math.ceil(info.monthlySaving * 0.1)));
-  info.stepAdds = toCents(info.step * perThousand / 1000);
-
-  info.behindNames = info.behindInflation.filter((name) => name !== "Chequing");
-  return info;
-}
-
-// ----- Texts used by several rules -----
-
 const wholeDollars = new Intl.NumberFormat("en-CA", { style: "currency", currency: "CAD", maximumFractionDigits: 0 });
-
-function goalText(info) {
-  const [low, high] = info.projectedRange.map((value) => wholeDollars.format(value));
-  return `At ${wholeDollars.format(info.monthlySaving)} a month, you could have about ${wholeDollars.format(info.projected)} in ` +
-    `${info.yearsLeft} year${info.yearsLeft === 1 ? "" : "s"}, in today's dollars (${low} to ${high} if returns are ` +
-    `${info.returnPct - RETURN_RANGE}% or ${info.returnPct + RETURN_RANGE}% instead of ${info.returnPct}%). Your target is ${wholeDollars.format(goals.targetAmount)}.`;
-}
-
-function taxOn(info, amount) {
-  return wholeDollars.format(amount * info.taxRate / 100);
-}
-
-// The largest monthly shortfall
-function worstGap(info) {
-  return -Math.min(...info.picture.deficits.map((item) => item.net));
-}
-
-// Would there be no short month without the planned contributions?
-function planCausesGap(info) {
-  return worstGap(info) <= info.picture.plannedMonthly;
-}
-
-// How much more you need to contribute each month for the full match
-function matchGap(info) {
-  return Math.max(0, info.picture.match.needed - info.picture.yours) / 12;
-}
-
-// What the employer would add over 36 months with the full contribution, compared with now
-function matchOver36Months(info) {
-  const { plan, match, months } = info.picture;
-  const gross = profile.income.grossAnnual;
-  const employer = {
-    ...plan.employer,
-    contributionUnit: gross ? "percent" : "amount",
-    contributionValue: gross ? match.needed / gross * 100 : match.needed / 12
-  };
-  const total = (list) => list.reduce((sum, item) => sum + item.employerMatch, 0);
-  return total(projectCashFlow({ ...plan, employer })) - total(months);
-}
-
-function countMonths(value) {
-  const count = Math.ceil(value);
-  return `${count} month${count === 1 ? "" : "s"}`;
-}
-
-// ----- The rules -----
-//
-// Checked from top to bottom. The first one whose "when" is true is used.
-// The order is the owner's (specs/007): 1. cash flow and a basic buffer,
-// 2. employer match, 3. high-interest debt, 4. everything else.
-//   isCheck - asks you to check something, so it is not repeated two months in a row
-
-const ADVICE_RULES = [
-  // ----- 1. Cash flow and a basic buffer -----
-  {
-    id: "cash-deficit",
-    priority: "High",
-    when: (info) => info.picture.deficits.length > 0,
-    action: (info) => {
-      const gap = wholeDollars.format(Math.ceil(worstGap(info)));
-      return planCausesGap(info)
-        ? `Lower your planned contributions by about ${gap} a month, so no month is short.`
-        : `Close a gap of up to ${gap} a month in your budget.`;
-    },
-    why: (info) => {
-      const { deficits } = info.picture;
-      return `Your 3-year cash flow is short in ${deficits.length} of 36 months, starting in ${monthLabel(deficits[0].month)}. ` +
-        "A shortfall usually ends up on a credit card, which costs more than most investments earn.";
-    },
-    steps: (info) => [
-      planCausesGap(info)
-        ? "Lower your automatic transfers first. Keep any contribution that earns an employer match."
-        : "List your three largest living expenses, and choose one to reduce this month.",
-      "Ask your lenders for a lower rate or payment before you miss one.",
-      "Update your profile here, and check that the 3-Year Cash Flow shows no short months."
-    ],
-    impact: (info) => `Without a change, the shortfalls add up to ${wholeDollars.format(info.picture.deficits.reduce((total, item) => total - item.net, 0))} over 36 months.`,
-    risks: "The projection uses monthly averages and the numbers in your profile. Check them first.",
-    source: "Cash flow and liquidity checks, SOURCES.md, sections 4 and 8"
-  },
-  {
-    id: "basic-buffer",
-    priority: "High",
-    when: (info) => info.picture.plan.startingCash < info.picture.essentials,
-    action: (info) => `Build a basic emergency buffer of ${wholeDollars.format(info.picture.essentials)}, one month of essentials.`,
-    why: (info) => `You have ${money.format(info.picture.plan.startingCash)} logged in Chequing and Savings. ` +
-      `One month of living expenses and minimum debt payments is ${money.format(info.picture.essentials)}.`,
-    steps: (info) => [
-      "If you already have this money, log it here as Savings.",
-      info.picture.safeSurplus >= 1
-        ? `If not, send your ${wholeDollars.format(info.picture.safeSurplus)} monthly surplus to a savings account on payday.`
-        : "If not, move part of your planned contributions to a savings account until you reach it.",
-      "Keep it separate from the account you spend from."
-    ],
-    impact: (info) => {
-      const missing = info.picture.essentials - info.picture.plan.startingCash;
-      const surplus = info.picture.safeSurplus;
-      return surplus >= 1
-        ? `At ${wholeDollars.format(surplus)} a month, you get there in about ${countMonths(missing / surplus)}. The same transfer adds up to ${wholeDollars.format(surplus * 36)} over 36 months.`
-        : `You need ${wholeDollars.format(missing)} more. Spread over 36 months, that is ${wholeDollars.format(Math.ceil(missing / 36))} a month.`;
-    },
-    risks: "Only accounts named Chequing and Savings are counted. Money you can reach quickly in a TFSA also works.",
-    source: "Cash buffer check, SOURCES.md, section 8, and the canadian-wealth-tax-optimizer skill, step 3"
-  },
-
-  // ----- 2. Employer match -----
-  {
-    id: "employer-match",
-    priority: "High",
-    when: (info) => info.picture.match.missed >= 1,
-    action: (info) => `Raise your workplace contribution by ${wholeDollars.format(Math.ceil(matchGap(info)))} a month to get your full employer match.`,
-    why: (info) => {
-      const { received, full, missed } = info.picture.match;
-      return `Your employer would add up to ${money.format(full)} a year, and you now get ${money.format(received)}. You are missing ${money.format(missed)} a year.`;
-    },
-    steps: (info) => [
-      "Ask HR or payroll how to change your contribution, and when the change starts.",
-      `Ask for a total of ${wholeDollars.format(Math.ceil(info.picture.match.needed / 12))} a month` +
-        (profile.income.grossAnnual ? `, or ${toCents(info.picture.match.needed / profile.income.grossAnnual * 100)}% of your salary.` : "."),
-      info.picture.safeSurplus >= matchGap(info)
-        ? `Your ${wholeDollars.format(info.picture.safeSurplus)} monthly surplus covers it.`
-        : "Your surplus does not cover all of it. Take the rest from other planned contributions first.",
-      "Update your profile here when the change shows on your pay."
-    ],
-    impact: (info) => {
-      const extra = matchOver36Months(info);
-      return `Your employer would add about ${wholeDollars.format(extra)} more over 36 months. ` +
-        `If the plan is an RRSP, your own extra contributions would also save about ${taxOn(info, matchGap(info) * 36)} in tax, at ${info.taxText}.`;
-    },
-    risks: "Some plans make you wait before the employer's money is fully yours. Both parts of a group RRSP use your RRSP room.",
-    source: "Employer matching first, SOURCES.md, section 5"
-  },
-
-  // ----- 3. High-interest debt -----
-  {
-    id: "high-interest-debt",
-    priority: "High",
-    when: (info) => info.debt !== undefined,
-    action: (info) => info.debtExtra >= 1
-      ? `Pay ${wholeDollars.format(info.debtExtra)} a month more on your ${info.debt.label} (${info.debt.apr}% APR).`
-      : `Ask for a lower interest rate on your ${info.debt.label} (${info.debt.apr}% APR).`,
-    why: (info) => `It has your highest rate, on a balance of ${money.format(info.debt.balance)}. Paying it down is like a sure ${info.debt.apr}% return, ` +
-      `compared with the ${info.returnPct}% you expect from investments. ` +
-      `Your cash flow leaves ${wholeDollars.format(info.picture.safeSurplus)} in your tightest month` +
-      (info.picture.plannedMonthly >= 1
-        ? `, and you plan to contribute ${wholeDollars.format(Math.floor(info.picture.plannedMonthly))} a month outside work. Together they pay this debt first.`
-        : "."),
-    steps: (info) => [
-      "Keep paying the minimum on every debt.",
-      ...(info.debtExtra >= 1 ? [
-        ...(info.picture.plannedMonthly >= 1 ? ["Pause your planned contributions until this debt is gone. Keep any that earn an employer match."] : []),
-        "Set up an extra automatic payment for the day after payday.",
-        "Stop adding new purchases to it.",
-        "When it is gone, move the whole payment to the debt with the next highest rate."
-      ] : [
-        "Call the lender and ask for a lower rate.",
-        "Compare a lower-rate loan or balance transfer, including the fees.",
-        "If payments are hard to make, a non-profit credit counsellor can help for free."
-      ])
-    ],
-    impact: (info) => {
-      const { debtNow, debtFaster, debtExtra } = info;
-      if (debtExtra < 1) return `At today's payment, it costs about ${wholeDollars.format(debtNow.interest36)} in interest over the next 36 months.`;
-      const start = info.picture.plan.startMonth;
-      const now = debtNow.months === null ? "never being paid off" : monthLabel(addMonths(start, debtNow.months - 1));
-      const faster = debtFaster.months === null ? "It would still not be paid off." : `It would be gone in ${monthLabel(addMonths(start, debtFaster.months - 1))} instead of ${now}.`;
-      return `Saves about ${wholeDollars.format(debtNow.interest36 - debtFaster.interest36)} in interest over 36 months. ${faster}`;
-    },
-    risks: "Check for a prepayment penalty on loans. Keep your basic emergency buffer, so you do not need to borrow again.",
-    source: "High-interest debt before investing, SOURCES.md, section 4, and the canadian-wealth-tax-optimizer skill, step 3"
-  },
-
-  // ----- 4. Tax-efficient accounts and long-term goals -----
-  {
-    id: "over-limit",
-    priority: "High",
-    when: (info) => info.overType !== undefined,
-    action: (info) => `Check your ${info.overType} room before you add any more money to it.`,
-    why: (info) => {
-      const { limit, olderRoom, over } = info.limits[info.overType];
-      if (info.room[info.overType]) return `The deposits you logged since ${longDate(profile.room.date)} are ${money.format(over)} more than the room in your profile.`;
-      return `The deposits you logged in ${info.year} are ${money.format(over)} more than the room this app can see: ` +
-        `${money.format(limit)} for ${info.year}` + (olderRoom > 0 ? `, plus ${money.format(olderRoom)} from earlier years.` : ". You may have more room from earlier years.");
-    },
-    steps: (info) => [
-      `Pause new deposits to your ${info.overType}.`,
-      "Sign in to CRA My Account and find your room. Compare it with your own records, because CRA figures can be out of date.",
-      "If you are over, ask your bank how to take out the extra amount, and check canada.ca for the form to file.",
-      "If you have enough room, update your contribution room in your profile."
-    ],
-    impact: (info) => `The penalty tax is 1% a month on the extra amount. If all of it is over your room and stays there, that is about ${wholeDollars.format(info.limits[info.overType].over * 0.36)} over 36 months.`,
-    risks: "Transfers between two accounts of the same type may not use room, but the app counts them as deposits.",
-    source: "CRA contribution limits (canada.ca), listed in SOURCES.md, Tier 1"
-  },
-  {
-    id: "cash-buffer",
-    priority: "High",
-    isCheck: true,
-    when: (info) => info.bufferLeft > 0,
-    action: (info) => `Grow your emergency fund to ${wholeDollars.format(info.picture.essentials * BUFFER_MONTHS)}, three months of essentials.`,
-    why: (info) => `You have ${money.format(info.picture.plan.startingCash)} in Chequing and Savings, and your essentials cost ${money.format(info.picture.essentials)} a month. ` +
-      "Without enough cash, a job loss could force you to sell investments or borrow.",
-    steps: [
-      "Choose a savings account with no fee and easy access. It can be inside a TFSA.",
-      "Send your monthly surplus there on payday.",
-      "Aim for 6 months if your income is less steady or your home has one income."
-    ],
-    impact: (info) => info.picture.safeSurplus >= 1
-      ? `At ${wholeDollars.format(info.picture.safeSurplus)} a month, you get there in about ${countMonths(info.bufferLeft / info.picture.safeSurplus)}.`
-      : `You need ${wholeDollars.format(info.bufferLeft)} more. Spread over 36 months, that is ${wholeDollars.format(Math.ceil(info.bufferLeft / 36))} a month.`,
-    risks: "Cash loses some buying power to inflation, so do not keep much more than you need.",
-    source: "Cash buffer check, SOURCES.md, section 8, and the canadian-wealth-tax-optimizer skill, step 3"
-  },
-  {
-    id: "move-money",
-    priority: "High",
-    isCheck: true, // the amounts are always in "Tax-efficient money moves" too
-    when: (info) => info.moneyMoves.moves.some((move) => move.type !== "debt"),
-    action: (info) => {
-      const moves = info.moneyMoves.moves.filter((move) => move.type !== "debt");
-      return `${moveText(moves[0])}.`;
-    },
-    why: (info) => `You have about ${wholeDollars.format(info.moneyMoves.spare)} above three months of essentials, in accounts where interest is taxed, and you have room to shelter it.`,
-    steps: (info) => [
-      ...info.moneyMoves.moves.filter((move) => move.type !== "debt").map((move) => `${moveText(move)}. ${moveReason(move, info.moneyMoves)}`),
-      "First check that the money is not already inside a registered account, and confirm your room in CRA My Account.",
-      "Then choose: leave it as savings or a GIC if you need it within about 3 years, or invest it if you can leave it for 5 to 10 years or more.",
-      "Then click \"I made this move\" under Tax-efficient money moves, so both sides are logged here."
-    ],
-    impact: (info) => {
-      const sum = (types) => info.moneyMoves.moves.filter((move) => types.includes(move.type)).reduce((total, move) => total + move.saved, 0);
-      const parts = [];
-      if (sum(["FHSA", "RRSP"]) > 0) parts.push(`About ${wholeDollars.format(sum(["FHSA", "RRSP"]))} less income tax, one time.`);
-      if (sum(["TFSA"]) > 0) parts.push(`About ${wholeDollars.format(sum(["TFSA"]) * 3)} less tax on interest over 36 months, at ${EXAMPLE_INTEREST}% interest.`);
-      return parts.join(" ");
-    },
-    risks: "Going over your room costs 1% a month. RRSP withdrawals are taxed, and an FHSA is tax-free only for a first home.",
-    source: "Account order, SOURCES.md, section 5, and CRA rules (canada.ca)"
-  },
-  {
-    id: "rrsp-deadline",
-    priority: "High",
-    when: (info) => info.beforeRrspDeadline && info.balances.RRSP !== undefined,
-    action: (info) => `Decide on your RRSP contribution for ${info.year - 1} before ` +
-      (info.facts && info.facts.rrspDeadline ? `${longDate(info.facts.rrspDeadline)}.` : "the deadline, about March 1."),
-    why: (info) => `You have an RRSP with ${money.format(info.balances.RRSP)}. Contributions made before the deadline can still lower your ${info.year - 1} income tax.`,
-    steps: [
-      "Find your deduction limit in CRA My Account or on your latest Notice of Assessment.",
-      "Compare your tax rate now with the rate you expect in retirement. An RRSP helps most when today's rate is higher.",
-      "If it fits, contribute before the deadline and keep the receipt.",
-      "Plan to save any tax refund instead of spending it."
-    ],
-    impact: (info) => `Each $1,000 you contribute could save about ${taxOn(info, 1000)} in tax, at ${info.taxText}. Doing it every year for 3 years could save about ${taxOn(info, 3000)}.`,
-    risks: "Withdrawals are taxed as income. Going over your limit can lead to a penalty tax.",
-    source: "CRA RRSP rules (canada.ca) and RRSP or TFSA order, SOURCES.md, section 5"
-  },
-  {
-    id: "best-account",
-    priority: "Medium",
-    when: (info) => info.best.monthly >= 10,
-    action: (info) => `Send ${wholeDollars.format(info.best.monthly)} of your monthly surplus to ` +
-      ({ FHSA: "your FHSA.", RRSP: "an RRSP.", TFSA: "a TFSA.", Savings: "savings or a GIC." })[info.best.type],
-    why: (info) => {
-      const { type, isHigherBracket } = info.best;
-      const reasons = {
-        FHSA: `An FHSA comes first when you have one: contributions lower your tax at ${info.taxText}, and withdrawals for a first home are tax-free.`,
-        RRSP: `Your taxable income is above the lowest federal bracket, so each RRSP dollar saves tax at ${info.taxText}. That helps most if your rate is lower in retirement.`,
-        TFSA: isHigherBracket
-          ? "This year's RRSP limit looks used by your plan, so a TFSA is next: growth and withdrawals are tax-free."
-          : (info.picture.tax ? `At ${info.taxText}, an RRSP deduction is worth less than it may be later in your career.` : "Without your yearly pay, the app cannot compare tax rates.") +
-            " A TFSA keeps growth and withdrawals tax-free.",
-        Savings: "This year's registered limits look used by your plan and entries, or are not known yet."
-      };
-      return `Your cash flow leaves ${wholeDollars.format(info.picture.safeSurplus)} in your tightest month. ${reasons[type]}`;
-    },
-    steps: (info) => [
-      info.best.type === "Savings"
-        ? "Check CRA My Account for unused TFSA, RRSP or FHSA room from earlier years, and use that first."
-        : `Confirm your ${info.best.type} room in CRA My Account and your own records.`,
-      "Set up an automatic transfer for the day after payday.",
-      ...(info.best.type === "RRSP" ? ["Plan to save the tax refund instead of spending it."] : []),
-      "Add it to your planned contributions in your profile, and log each deposit here."
-    ],
-    impact: (info) => {
-      const { type, monthly } = info.best;
-      const value = valueIn36Months(monthly);
-      const text = `About ${wholeDollars.format(value)} after 36 months at ${info.returnPct}% a year.`;
-      if (type === "Savings") return text;
-      return type === "TFSA"
-        ? `${text} The growth, about ${wholeDollars.format(value - monthly * 36)}, would be tax-free.`
-        : `${text} It could also save about ${taxOn(info, monthly * 36)} in tax over the 3 years.`;
-    },
-    risks: "Going over your room leads to a penalty tax. Investments can go down, so use savings or a GIC for money you need within about 3 years.",
-    source: "Account order for T4 employees, SOURCES.md, section 5, and CRA limits"
-  },
-  {
-    id: "start-saving",
-    priority: "High",
-    when: (info) => info.monthlySaving === 0,
-    action: "Set up one automatic transfer to your savings or investments for the day after payday.",
-    why: (info) => "Your profile has no planned contributions, and your entries show no regular saving in the last 90 days. " +
-      (info.gap > 0 ? goalText(info) : "Your balances may still reach your target, but regular saving makes that safer."),
-    steps: [
-      "Choose an amount that still leaves room for bills and debt payments. A small amount is fine.",
-      "In your bank's app, schedule it for the day after payday.",
-      "Log each contribution here, with the account's value just before it."
-    ],
-    impact: (info) => `Each $100 a month could grow to about ${wholeDollars.format(valueIn36Months(100))} in 36 months, and add about ${wholeDollars.format(info.perHundred)} by age ${goals.retirementAge} in today's dollars, at ${info.returnPct}% a year.`,
-    risks: "Returns are not guaranteed. The first entry of each product is read as an opening balance, not as saving.",
-    source: "Savings discipline, SOURCES.md, Tier 3 (The Wealthy Barber Returns)"
-  },
-  {
-    id: "fhsa-room",
-    priority: "High",
-    when: (info) => info.balances.FHSA !== undefined && info.fhsaLeft > 0,
-    action: (info) => `Send your next contributions to your FHSA, up to ${money.format(info.fhsaLeft)}, by December 31, ${info.year}.`,
-    why: (info) => (info.room.FHSA
-      ? `You have ${money.format(info.room.FHSA.left)} of FHSA room left, from your profile. `
-      : `You logged ${money.format(info.limits.FHSA.logged)} of this year's ${money.format(info.limits.FHSA.limit)} FHSA limit. `) +
-      `An FHSA has two tax benefits: contributions lower your taxable income, and withdrawals for a first home are tax-free.`,
-    steps: [
-      "Confirm your FHSA room in CRA My Account.",
-      "Decide how much you can add without using your emergency fund.",
-      "Make the deposit before December 31. The RRSP's extra 60 days do not apply to an FHSA.",
-      "Log it here."
-    ],
-    impact: (info) => `Using all ${money.format(info.fhsaLeft)} could save about ${taxOn(info, info.fhsaLeft)} in tax, at ${info.taxText}. ` +
-      `In 36 months it could grow to about ${wholeDollars.format(info.fhsaLeft * Math.pow(1 + info.returnPct / 100, 3))}, at ${info.returnPct}% a year.`,
-    risks: "Money taken out for anything except a qualifying first home is taxed. It can move to an RRSP without tax.",
-    source: "CRA FHSA rules (canada.ca) and account order, SOURCES.md, section 5"
-  },
-  {
-    id: "idle-cash",
-    priority: "Medium",
-    when: (info) => info.chequingIsLargest && goals.inflationRate > 0,
-    action: "Move the money you do not need for bills out of chequing.",
-    why: (info) => `Chequing is your largest balance, at ${money.format(info.balances.Chequing)}. It usually pays little or no interest.`,
-    steps: [
-      "Add up this month's bills and a cushion, and leave that in chequing.",
-      "Keep 3 to 6 months of essential expenses in a savings account.",
-      "Send the rest to a TFSA, if you have room and will not need it soon.",
-      "Log each move here."
-    ],
-    impact: (info) => `At your inflation rate of ${goals.inflationRate}%, this balance loses about ${wholeDollars.format(info.balances.Chequing * (1 - 1 / Math.pow(1 + goals.inflationRate / 100, 3)))} of buying power over 3 years.`,
-    risks: "Leave enough to avoid overdraft fees. Investments can go down, so keep money you need soon in savings.",
-    source: "Cash drag check, SOURCES.md, section 5"
-  },
-  {
-    id: "tfsa-redirect",
-    priority: "Medium",
-    when: (info) => info.monthlyOutside > 0 && info.outsideNames.length > 0 && info.limits.TFSA !== undefined && info.limits.TFSA.left > 0,
-    action: (info) => `Send your next contributions to a TFSA instead of ${info.outsideNames.join(" and ")}.`,
-    why: (info) => `About ${money.format(info.monthlyOutside)} a month went to ${info.outsideNames.join(" and ")}, while ` +
-      (info.room.TFSA ? `you still have ${money.format(info.room.TFSA.left)} of TFSA room. ` : `${money.format(info.limits.TFSA.left)} of the ${info.year} TFSA limit does not show in your entries. `) +
-      `Outside a registered account, interest is fully taxed.`,
-    steps: [
-      "If that money is already inside a TFSA, nothing needs to change.",
-      "Confirm your TFSA room in CRA My Account and your own records.",
-      "Open a TFSA savings account or GIC, or use the TFSA you have, and point your automatic transfer to it.",
-      "If your tax rate is higher now than you expect in retirement, compare with an RRSP first."
-    ],
-    impact: (info) => {
-      const yearly = Math.min(info.monthlyOutside * 12, info.limits.TFSA.left) * EXAMPLE_INTEREST / 100;
-      // On average, money saved evenly over 3 years is there for half of that time
-      return `Saving like this for 3 years at ${EXAMPLE_INTEREST}% interest would keep about ${taxOn(info, yearly * 4.5)} that you would otherwise pay in tax, at ${info.taxText}. The benefit grows with your balance.`;
-    },
-    risks: "Going over your TFSA room leads to a penalty tax. Money you take out gives you that room back only on January 1.",
-    source: "CRA TFSA rules (canada.ca) and account order, SOURCES.md, section 5"
-  },
-  {
-    id: "goal-gap",
-    priority: "Medium",
-    when: (info) => info.gap > 0,
-    action: (info) => `Raise your monthly saving by ${wholeDollars.format(info.step)}, from ${wholeDollars.format(info.monthlySaving)} to ${wholeDollars.format(info.monthlySaving + info.step)}.`,
-    why: goalText,
-    steps: [
-      "Check your last two months of spending for something you can reduce.",
-      "Raise your automatic transfer by this amount, or by what you can afford.",
-      "Raise it again with your next pay increase.",
-      "If you cannot save more, consider a later retirement age or a different target."
-    ],
-    impact: (info) => `This step could add about ${wholeDollars.format(valueIn36Months(info.step))} in 36 months, and ${wholeDollars.format(info.stepAdds)} by age ${goals.retirementAge}, in today's dollars. ` +
-      `Closing the whole gap would take about ${wholeDollars.format(info.extraNeeded)} more a month, at ${info.returnPct}% a year.`,
-    risks: "This is an estimate, not a promise. It leaves out CPP, OAS, workplace pensions and tax, which can change how much you need.",
-    source: "Savings rates and real returns, SOURCES.md, sections 7 and 8"
-  },
-  {
-    id: "behind-inflation",
-    priority: "Medium",
-    isCheck: true,
-    when: (info) => info.behindNames.length > 0,
-    action: (info) => `Review the rate or fees of ${info.behindNames.join(" and ")}.`,
-    why: (info) => `Based on the balances you logged, ${info.behindNames.join(" and ")} grew no faster than your inflation rate of ${goals.inflationRate}% a year.`,
-    steps: [
-      "Find the interest rate, or the fee (called the MER for funds), on your statement.",
-      "Compare it with similar products.",
-      "Check for transfer fees, penalties and taxes before you change anything."
-    ],
-    impact: "Every 1% less in fees keeps about $30 more over 3 years for each $1,000 you hold.",
-    risks: "A few months is too short to judge an investment. Selling after a drop can lock in a loss.",
-    source: "Fee and real return checks, SOURCES.md, section 5"
-  },
-  {
-    id: "stay-on-track",
-    priority: "Low",
-    when: () => true,
-    action: "Keep your current plan, and update your balances this month.",
-    why: goalText,
-    steps: [
-      "Look up what each account is worth today.",
-      "Type that value in \"Previous balance\" with your next contribution.",
-      "Check that your goals and inflation rate are still right."
-    ],
-    impact: (info) => `On this plan, you add about ${wholeDollars.format(lastOf(info.picture.months).savingsAdded)} to savings and pay off ` +
-      `${wholeDollars.format(lastOf(info.picture.months).debtPaid)} of debt over 36 months.`,
-    risks: "Returns are not guaranteed, and results can fall behind the plan in some years.",
-    source: "Progress tracking, SOURCES.md, sections 7 and 9"
-  }
-];
-
-// Choose the advice for today. "previous" is last time's advice, or null.
-function chooseAdvice(info, previous, today) {
-  const rule = ADVICE_RULES.find((item) =>
-    item.when(info) && !(item.isCheck && previous && previous.ruleId === item.id));
-  // Some texts are functions, because they include amounts or names
-  const read = (text) => (typeof text === "function" ? text(info) : text);
-  return {
-    ruleId: rule.id,
-    priority: rule.priority,
-    action: read(rule.action),
-    why: read(rule.why),
-    steps: read(rule.steps),
-    impact: read(rule.impact),
-    impactLabel: "3-year projected impact",
-    risks: read(rule.risks),
-    basis: `Based on ${entries.length} ${entries.length === 1 ? "entry" : "entries"}: ${money.format(info.savedForGoal)} outside chequing, ` +
-      `about ${money.format(info.recentSaving)} saved a month over the last 90 days, your profile, ` +
-      `${debts.length === 0 ? "no debts" : `${debts.length} debt${debts.length === 1 ? "" : "s"}`} and your goals. ` +
-      "Checked in this order: cash flow and basic buffer, employer match, high-interest debt, then accounts and goals. " +
-      `Tax is an estimate with ${INCOME_TAX.year} rates and basic credits. ${Object.keys(info.room).length > 0 ? "Contribution room is what you typed, less later deposits." : "The app does not know your unused CRA room."} It does not know your family situation or home plans.`,
-    source: read(rule.source),
-    lastGeneratedDate: today,
-    lastGeneratedMonth: today.slice(0, 7)
-  };
-}
 
 // ----- Saving and showing -----
 
-// Damaged advice counts as none, so it cannot block the button
+// Damaged advice counts as none
 function loadAdvice() {
   const saved = load(ADVICE_KEY, null);
   return saved !== null && checkFields(saved, ADVICE_FIELDS, "").length === 0 ? saved : null;
@@ -5262,31 +5734,12 @@ function loadAdvice() {
 
 let advice = loadAdvice();
 
-function generateAdvice() {
-  const today = todayLocal();
-  advice = loadAdvice(); // another tab may have made one already
-  const isRefresh = canRefreshAdvice(advice, today);
-  if ((canGenerateAdvice(advice, today) || isRefresh) && entries.length > 0 && goals && profile) {
-    // A refresh replaces this month's advice, so that one does not count as "last time"
-    const newAdvice = chooseAdvice(getAdviceInfo(today), isRefresh ? null : advice, today);
-    if (isRefresh) newAdvice.wasRefreshed = true;
-    if (profile.room) newAdvice.usedRoom = true;
-    save(ADVICE_KEY, newAdvice);
-    advice = newAdvice;
-  }
-  showAdvice();
-  showOverview();
-  const card = byId("advice").querySelector(".advice-card");
-  if (card) card.focus();
-}
-
 function makeAdviceCard() {
   const card = makeElement("div", undefined, "macro-card advice-card");
-  card.tabIndex = -1; // lets the page move the focus here after the click
   const steps = makeElement("ol");
   advice.steps.forEach((step) => steps.appendChild(makeElement("li", step)));
 
-  const heading = makeElement("h3", "Your best next action");
+  const heading = makeElement("h3", "Your best next action then");
   heading.appendChild(makeElement("span", `${advice.priority} priority`, `priority ${advice.priority.toLowerCase()}`));
   card.append(
     heading,
@@ -5297,34 +5750,10 @@ function makeAdviceCard() {
     makeElement("h4", "Risks and limitations"), makeElement("p", advice.risks),
     makeElement("h4", "What this is based on"), makeElement("p", advice.basis),
     makeElement("p", `Source: ${advice.source}`, "hint"),
-    makeElement("p", `Generated: ${longDate(advice.lastGeneratedDate)} · Next refresh: ${longDate(firstOfNextMonth(advice.lastGeneratedMonth))}`, "advice-dates")
+    makeElement("p", `Generated: ${longDate(advice.lastGeneratedDate)}`, "advice-dates")
   );
   return card;
 }
-
-function showAdvice() {
-  const isRefresh = canRefreshAdvice(advice, todayLocal());
-  const isUnlocked = canGenerateAdvice(advice, todayLocal()) || isRefresh;
-  const isReady = entries.length > 0 && goals !== null && profile !== null;
-
-  let status = "You can get one new recommendation each calendar month.";
-  if (!isUnlocked) status = `You have this month's recommendation. Next recommendation available on ${longDate(firstOfNextMonth(advice.lastGeneratedMonth))}.`;
-  else if (!isReady) {
-    const missing = [!goals && "save your retirement goals", !profile && "save your profile", entries.length === 0 && "add at least one entry"].filter(Boolean);
-    status = `To get a recommendation, first ${new Intl.ListFormat("en-CA").format(missing)}.`;
-  } else if (isRefresh) status = (advice.wasRefreshed ? "You added your contribution room, so you can refresh this month's recommendation once more." : "You can refresh this month's recommendation once.") +
-    " Save your latest profile, debts and entries first: the one below will be replaced.";
-  else if (advice) status = "A new recommendation is available. The one below is from an earlier month.";
-
-  const button = makeButton(isRefresh ? "Refresh with my latest data" : "Generate Recommendation", generateAdvice, "");
-  button.disabled = !isUnlocked || !isReady;
-  byId("advice").replaceChildren(button, makeElement("p", status, "message"), ...(advice ? [makeAdviceCard()] : []));
-}
-
-// A phone can keep the app open for days, so check the month again when it comes back
-document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) showAdvice();
-});
 
 // ---------- Backup and restore ----------
 //
@@ -5332,7 +5761,7 @@ document.addEventListener("visibilitychange", () => {
 // a copy, or to move your data to another device (see specs/004/spec.md).
 
 const LAST_UPDATE_KEY = "cfw_last_update";
-const BACKUP_KEYS = [ENTRIES_KEY, GOALS_KEY, INSIGHTS_KEY, LEDGER_KEY, ADVICE_KEY, PROFILE_KEY, DEBTS_KEY];
+const BACKUP_KEYS = [ENTRIES_KEY, GOALS_KEY, INSIGHTS_KEY, LEDGER_KEY, ADVICE_KEY, PROFILE_KEY, DEBTS_KEY, DETAILS_KEY];
 
 const ENTRY_FIELDS = {
   "id": (value) => (typeof value === "string" || Number.isFinite(value) ? "" : "is missing"),
@@ -5358,6 +5787,7 @@ function checkSavedValue(key, value) {
   if (key === INSIGHTS_KEY) return checkInsights(value).map((problem) => `Insights: ${problem}`);
   if (key === PROFILE_KEY) return checkProfile(value);
   if (key === DEBTS_KEY) return checkDebts(value);
+  if (key === DETAILS_KEY) return checkDetails(value);
   if (key === ADVICE_KEY) return checkFields(value, ADVICE_FIELDS, "Advice: ");
   if (typeof value !== "object" || value === null) return ["The ledger is not valid."];
   return checkStore(value).map((problem) => `Ledger: ${problem}`);
@@ -5385,7 +5815,7 @@ async function giveFile(name, data) {
 
 // The version of the saved data. Raise it whenever something is added to the saved data,
 // so that an older copy of the app cannot drop the new part (specs/004 and specs/005).
-const BACKUP_VERSION = 2;
+const BACKUP_VERSION = 3;
 const NEWER_DATA = "This data comes from a newer version of the app. Close and reopen the app, or reload the page, to get the new version.";
 
 function makeBackup(data) {
@@ -5980,7 +6410,8 @@ let isUpdating = false;
 
 // Every part of the page that shows results
 const RESULT_IDS = [
-  "overview", "advice", "pace-hint", "profile-summary", "room-now", "money-moves", "debt-list", "cash-flow", "opportunities", "tax-facts-note", "performance", "peaks", "history", "heatmap", "heatmap-year", "heatmap-details", "heatmap-legend", "macro-heading", "macro-content",
+  "overview", "pace-hint", "profile-summary", "room-now",
+  "plan-summary", "missing-title", "plan-missing", "plan-steps", "plan-diagnostic", "plan-compare", "plan-macro", "plan-sources", "account-details", "old-advice", "debt-list", "cash-flow", "opportunities", "tax-facts-note", "performance", "peaks", "history", "heatmap", "heatmap-year", "heatmap-details", "heatmap-legend", "macro-heading", "macro-content",
   "ledger-tables", "sim-account", "sim-product", "sim-summary", "sim-chart", "sim-table", "sim-notes",
   "sim-problems", "sim-scenarios", "compare-a", "compare-b", "compare-result"
 ];
@@ -5989,9 +6420,9 @@ const RESULT_IDS = [
 function rememberResults() {
   const parts = RESULT_IDS.map((id) => ({ element: byId(id), children: [...byId(id).childNodes], value: byId(id).value }));
   const isHidden = byId("sim-results").hidden;
-  const data = { entries, goals, insights, ledger, advice, profile, debts, chartData };
+  const data = { entries, goals, insights, ledger, advice, profile, debts, accountDetails, chartData };
   return () => {
-    ({ entries, goals, insights, ledger, advice, profile, debts, chartData } = data);
+    ({ entries, goals, insights, ledger, advice, profile, debts, accountDetails, chartData } = data);
     parts.forEach(({ element, children, value }) => {
       element.replaceChildren(...children);
       if (value !== undefined) element.value = value;
@@ -6025,6 +6456,7 @@ function readAllSavedData() {
   if (!insightsAreSample) insights = readSavedAgain(INSIGHTS_KEY, "insights", insights);
   profile = readSavedAgain(PROFILE_KEY, "profile details", profile);
   debts = readSavedAgain(DEBTS_KEY, "debts", debts) ?? [];
+  accountDetails = readSavedAgain(DETAILS_KEY, "account details", accountDetails) ?? [];
   advice = readSavedAgain(ADVICE_KEY, "advice details", advice);
   const savedLedger = readSavedAgain(LEDGER_KEY, "ledger items", ledger) ?? emptyLedger();
   ledger = { ...savedLedger, dim_tax_rules: addMissingRules(savedLedger.dim_tax_rules) };
@@ -6038,6 +6470,7 @@ function reloadSavedData() {
   advice = null;
   profile = null;
   debts = [];
+  accountDetails = [];
   readAllSavedData();
 }
 

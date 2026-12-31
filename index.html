@@ -173,6 +173,38 @@
             <label>Savings or GIC ($)<input type="number" id="p-plan-savings" value="0" min="0" step="any"></label>
           </div>
 
+          <h3>Your plan</h3>
+          <div class="sim-fields">
+            <label>Main goal
+              <select id="p-goal">
+                <option value="">Choose one</option>
+                <option value="home">Buy a home</option>
+                <option value="retirement">Retirement</option>
+                <option value="other">Something else</option>
+              </select>
+            </label>
+            <label>When you need this money
+              <select id="p-horizon">
+                <option value="">Choose one</option>
+                <option value="short">Under 3 years</option>
+                <option value="medium">3 to 10 years</option>
+                <option value="long">Over 10 years</option>
+              </select>
+            </label>
+            <label>Comfort with ups and downs
+              <select id="p-risk">
+                <option value="">Choose one</option>
+                <option value="low">Low</option>
+                <option value="medium">Medium</option>
+                <option value="high">High</option>
+              </select>
+            </label>
+            <label>Emergency fund (months)
+              <input type="number" id="p-emergency" min="1" max="24" step="any">
+              <small>Usually 3 to 6 months of expenses.</small>
+            </label>
+          </div>
+
           <h3>Assumptions</h3>
           <div class="sim-fields">
             <label>Expected return (% a year, after fees)
@@ -194,6 +226,9 @@
           <div class="sim-fields">
             <label>Label
               <input type="text" id="debt-label" maxlength="40" list="debt-names" required>
+            </label>
+            <label>Bank or company (optional)
+              <input type="text" id="debt-institution" maxlength="40" list="bank-names">
             </label>
             <label>Balance ($)
               <input type="number" id="debt-balance" min="0" max="1000000000" step="0.01" required>
@@ -347,6 +382,13 @@
         <p class="hint" id="heatmap-empty">No balances yet. Add a contribution or import a statement above to start your heatmap.</p>
       </section>
 
+      <!-- What each account holds. Used by the plan in Advice. -->
+      <section class="card wide" id="details-card">
+        <h2>Account details</h2>
+        <p class="hint">The bank, rate and fee of each account make your plan in Advice more exact.</p>
+        <div id="account-details"></div>
+      </section>
+
       <!-- Performance compared with inflation -->
       <section class="card wide" id="performance-card">
         <h2>Performance vs. inflation</h2>
@@ -369,31 +411,67 @@
       </section>
     </div>
 
-    <!-- ADVICE: The best next action, and ideas for this month, quarter and year -->
+    <!-- ADVICE: Your plan, and ideas for this month, quarter and year -->
     <div class="view" id="view-advice" hidden>
-      <!-- One best next action, at most once per calendar month -->
+      <!-- The financial consultation (specs/012). It is worked out again each time your data changes. -->
       <section class="card wide first">
-        <h2>Personalized Advice</h2>
+        <h2>Your financial consultation</h2>
         <p class="hint">
-          One best next action, chosen by fixed rules from your profile, debts, cash flow, entries and goals.
-          It is educational information, not licensed financial, tax or legal advice.
+          Worked out from your accounts, debts, profile and published Canadian rates. It changes when your data changes.
+          Educational information, not licensed financial, tax or legal advice.
         </p>
-        <div id="advice"></div>
-        <div class="macro-buttons">
-          <button type="button" id="snapshot-export" class="secondary small">Export JSON for Claude skills</button>
-        </div>
-        <p class="message" id="snapshot-message" role="status"></p>
+        <p class="message" id="plan-message" role="status" tabindex="-1"></p>
+        <div id="plan-summary"></div>
       </section>
 
-      <!-- How much to move between accounts. Always uses the latest saved data. -->
-      <section class="card wide" id="moves-card">
-        <h2>Tax-efficient money moves</h2>
-        <p class="hint">
-          Estimates of what you could move now, from your savings, debts and contribution room. They change when your data changes.
-          Educational information, not licensed financial or tax advice.
-        </p>
-        <p class="message" id="move-message" role="status" tabindex="-1"></p>
-        <div id="money-moves"></div>
+      <section class="card wide">
+        <details class="macro" id="missing-card" open>
+          <summary><h2 id="missing-title">Missing information</h2></summary>
+          <div id="plan-missing"></div>
+        </details>
+      </section>
+
+      <section class="card wide">
+        <details class="macro" id="steps-card" open>
+          <summary><h2>Your steps, in order</h2></summary>
+          <div id="plan-steps"></div>
+        </details>
+      </section>
+
+      <section class="card wide">
+        <details class="macro" id="leaks-card">
+          <summary><h2>Where your money leaks</h2></summary>
+          <div id="plan-diagnostic"></div>
+        </details>
+      </section>
+
+      <section class="card wide">
+        <details class="macro" id="compare-card">
+          <summary><h2>Compare your accounts</h2></summary>
+          <div id="plan-compare"></div>
+        </details>
+      </section>
+
+      <section class="card wide">
+        <details class="macro" id="impact-card">
+          <summary><h2>What the economy means for you</h2></summary>
+          <div id="plan-macro"></div>
+        </details>
+      </section>
+
+      <section class="card wide">
+        <details class="macro" id="sources-card">
+          <summary><h2>Sources, assumptions and dates</h2></summary>
+          <div id="plan-sources"></div>
+        </details>
+      </section>
+
+      <!-- The last recommendation from before the plan above replaced it -->
+      <section class="card wide" id="old-advice-card" hidden>
+        <details class="macro">
+          <summary><h2>Your earlier recommendation</h2></summary>
+          <div id="old-advice"></div>
+        </details>
       </section>
 
       <!-- Ideas for this month, quarter and year -->
@@ -405,6 +483,10 @@
         </p>
         <p class="hint" id="tax-facts-note"></p>
         <div id="opportunities"></div>
+        <div class="macro-buttons">
+          <button type="button" id="snapshot-export" class="secondary small">Export JSON for Claude skills</button>
+        </div>
+        <p class="message" id="snapshot-message" role="status"></p>
       </section>
     </div>
 
@@ -658,6 +740,20 @@
     </form>
   </dialog>
 
+  <!-- The bank, rate and fee of one account -->
+  <datalist id="bank-names"></datalist>
+  <dialog id="details-dialog" aria-labelledby="details-title">
+    <form id="details-form" novalidate>
+      <h2 id="details-title">Account details</h2>
+      <div id="details-fields"></div>
+      <div class="message" id="details-problem" role="status"></div>
+      <div class="macro-buttons">
+        <button type="submit">Save details</button>
+        <button type="button" id="details-cancel" class="secondary">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+
   <!-- All users on this device -->
   <dialog id="users-dialog" aria-labelledby="users-title">
     <h2 id="users-title">Users on this device</h2>
@@ -746,6 +842,7 @@
 
   <script src="simulator.js"></script>
   <script src="cloud.js"></script>
+  <script src="market.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
