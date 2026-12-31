@@ -927,6 +927,47 @@ dialog::backdrop {
   background: rgba(37, 28, 58, 0.6);
 }
 
+/* Lock screen: only this and the list of users are shown */
+.lock {
+  display: none;
+  max-width: 480px;
+  margin: 0 auto;
+  padding: 32px 16px 48px;
+}
+
+.locked .lock {
+  display: block;
+}
+
+.locked main,
+.locked #menu,
+.locked .status-bar,
+.locked #lock-now,
+.locked #update-button {
+  display: none;
+}
+
+.lock-code {
+  padding: 16px;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 1.125rem;
+  text-align: center;
+  background: var(--tint);
+  border-radius: 4px;
+}
+
+.lock-check {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.lock-check input {
+  width: 20px;
+  min-height: 20px;
+  margin: 0;
+}
+
 /* Simulator & Ledger */
 button.small {
   min-height: 36px;
@@ -1311,6 +1352,11 @@ dialog.wide-dialog {
 
   .user-switch {
     flex: 1;
+  }
+
+  /* Leaves room for the user's name. It is also in Manage. */
+  body:not(.locked) #user-create {
+    display: none;
   }
 
   .user-switch span {

@@ -17,7 +17,7 @@
   <link rel="icon" href="icons/icon-192.png">
   <link rel="apple-touch-icon" href="icons/icon-180.png">
 </head>
-<body>
+<body class="locked">
   <header>
     <h1>Canadian Finance Wizard</h1>
     <p>Plan your savings, debts and cash flow. All amounts are in CAD.</p>
@@ -31,6 +31,7 @@
       </label>
       <button type="button" id="user-create" class="small">+ Create User</button>
       <button type="button" id="users-open" class="secondary small">Manage</button>
+      <button type="button" id="lock-now" class="secondary small" title="Close this user. The password is needed to open it again.">Lock</button>
       <button type="button" id="update-button" class="secondary small" title="Update every result"><span class="spinner" aria-hidden="true"></span><span id="update-label">Update</span></button>
     </div>
     <nav id="menu" aria-label="Main menu">
@@ -58,6 +59,38 @@
       <button type="button" id="sign-out" class="secondary small">Sign out</button>
     </div>
   </div>
+
+  <!-- Shown until the user's password is typed. While it is shown, the rest is hidden. -->
+  <section id="lock" class="lock" aria-labelledby="lock-title">
+    <h2 id="lock-title"></h2>
+    <p id="lock-text"></p>
+    <form id="lock-form" autocomplete="off">
+      <label id="lock-first-label"><span id="lock-first-name"></span>
+        <input type="password" id="lock-first" autocomplete="off" autocapitalize="off" spellcheck="false">
+      </label>
+      <div id="lock-new-fields">
+        <label>New password (at least 10 characters)
+          <input type="password" id="lock-new" autocomplete="new-password">
+        </label>
+        <label>New password again
+          <input type="password" id="lock-again" autocomplete="new-password">
+        </label>
+      </div>
+      <p class="hint">If other people use this browser, do not let it remember this password.</p>
+      <p class="message" id="lock-message" role="status"></p>
+      <div class="macro-buttons">
+        <button type="submit" id="lock-button"></button>
+        <button type="button" id="lock-cancel" class="secondary">Cancel</button>
+      </div>
+      <button type="button" id="lock-forgot" class="link">Forgot your password?</button>
+      <button type="button" id="lock-delete" class="link">Lost the code too? Delete this user</button>
+    </form>
+    <div id="lock-done" hidden>
+      <p id="lock-code" class="lock-code"></p>
+      <label class="lock-check"><input type="checkbox" id="lock-saved"> I saved this code</label>
+      <button type="button" id="lock-continue">Continue</button>
+    </div>
+  </section>
 
   <!-- The menu shows one of these views at a time -->
   <main>
@@ -710,7 +743,7 @@
         <label>Target retirement amount ($, optional)
           <input type="number" id="user-target" min="1" step="0.01">
         </label>
-        <p class="hint">Each user has separate data, but no password: anyone who can open this browser can open every user.</p>
+        <p class="hint">Next, you choose a password. This user's data is encrypted with it, so other people who use this browser cannot read it. They can still see the name.</p>
       </div>
       <p class="message" id="user-message" role="status"></p>
       <div class="macro-buttons">

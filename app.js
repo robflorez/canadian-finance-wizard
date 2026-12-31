@@ -29,8 +29,13 @@ const USERS_KEY = "cfw_users_v1"; // { activeId, list: [{ id, name, province, ta
 // Every key that belongs to one user
 const USER_DATA_KEYS = [
   ENTRIES_KEY, GOALS_KEY, "cfw_macro_insights", "cfw_ledger_v1", "cfw_ledger_v1_damaged",
-  "cfw_advice_v1", "cfw_profile_v1", "cfw_debts_v1", "cfw_account_details_v1", "cfw_last_update", "cfw_account"
+  "cfw_advice_v1", "cfw_profile_v1", "cfw_debts_v1", "cfw_account_details_v1", "cfw_last_update", "cfw_account",
+  "cfw_start_v1" // { province, targetAmount } typed when the user was created
 ];
+
+// These two are not encrypted: the user's locked key, and the id of their online account
+const LOCK_KEY = "cfw_lock_v1";
+const LINK_KEY = "cfw_account_link";
 
 function userKey(id, key) {
   return `cfw_user.${id}.${key}`;
@@ -101,7 +106,8 @@ function moveOldData(users) {
 // The user whose online account has this id, or undefined
 function findLinkedUser(uid, list) {
   return list.find((user) => {
-    try {
+    if (localStorage.getItem(userKey(user.id, LINK_KEY)) === uid) return true;
+    try { // saved before users had passwords
       return JSON.parse(localStorage.getItem(userKey(user.id, "cfw_account"))).uid === uid;
     } catch (error) {
       return false;
@@ -135,24 +141,295 @@ function changeUsers(change) {
   users = latest;
 }
 
+// ---------- Encryption ----------
+//
+// Each user's data is encrypted (see Privacy in specs/009/spec.md). The browser's own
+// "crypto" does the work. A user has one random key, which encrypts all their data.
+// That key is saved only in encrypted form: once with the password, once with the recovery code.
+
+const SEALED_START = "enc1."; // encrypted text starts with this
+const KEY_ROUNDS = 600000;    // makes guessing a password slow
+const CODE_LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // 32 signs, without I, O, 0 and 1
+
+function randomBytes(count) {
+  return crypto.getRandomValues(new Uint8Array(count));
+}
+
+// Bytes can only be saved as text, so they are written as base64
+function toBase64(bytes) {
+  let text = "";
+  bytes.forEach((byte) => { text += String.fromCharCode(byte); });
+  return btoa(text);
+}
+
+function fromBase64(text) {
+  return Uint8Array.from(atob(text), (letter) => letter.charCodeAt(0));
+}
+
+function isSealed(text) {
+  return typeof text === "string" && text.startsWith(SEALED_START);
+}
+
+// Encrypt a text. "place" is where it will be saved: it cannot be opened from another place.
+async function seal(key, place, text) {
+  const encoder = new TextEncoder();
+  const iv = randomBytes(12); // must be new every time
+  const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: encoder.encode(place) }, key, encoder.encode(text));
+  return `${SEALED_START}${toBase64(iv)}.${toBase64(new Uint8Array(data))}`;
+}
+
+// Decrypt a text. Fails if the key is wrong or the text was changed.
+async function unseal(key, place, sealed) {
+  const [iv, data] = sealed.slice(SEALED_START.length).split(".").map(fromBase64);
+  const text = await crypto.subtle.decrypt({ name: "AES-GCM", iv, additionalData: new TextEncoder().encode(place) }, key, data);
+  return new TextDecoder().decode(text);
+}
+
+// How long the encrypted text will be, to check the space before encrypting
+function sealedLength(text) {
+  const bytes = new TextEncoder().encode(text).length + 16;
+  return SEALED_START.length + 17 + 4 * Math.ceil(bytes / 3);
+}
+
+function importKey(bytes) {
+  return crypto.subtle.importKey("raw", bytes, "AES-GCM", false, ["encrypt", "decrypt"]);
+}
+
+// Turn a password (or recovery code) into a key
+async function keyFromPassword(password, salt, rounds) {
+  const typed = await crypto.subtle.importKey("raw", new TextEncoder().encode(password.normalize("NFC")), "PBKDF2", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey({ name: "PBKDF2", hash: "SHA-256", salt, iterations: rounds }, typed,
+    { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+}
+
+// Encrypt the user's key with a password
+async function lockKeyWith(password, keyBytes, place) {
+  const salt = randomBytes(16);
+  const key = await keyFromPassword(password, salt, KEY_ROUNDS);
+  return { rounds: KEY_ROUNDS, salt: toBase64(salt), sealed: await seal(key, place, toBase64(keyBytes)) };
+}
+
+// Get the user's key back. Fails if the password is wrong.
+async function unlockKeyWith(password, box, place) {
+  const key = await keyFromPassword(password, fromBase64(box.salt), box.rounds);
+  return fromBase64(await unseal(key, place, box.sealed));
+}
+
+function newRecoveryCode() {
+  const letters = [...randomBytes(20)].map((byte) => CODE_LETTERS[byte % 32]).join("");
+  return letters.match(/.{4}/g).join("-");
+}
+
+// Spaces, dashes and small letters do not matter when typing the code
+function cleanCode(text) {
+  return text.toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+
+// Save the user's key, locked with a new password and a new recovery code. Returns the code.
+async function saveLock(id, keyBytes, password) {
+  const code = newRecoveryCode();
+  const place = userKey(id, LOCK_KEY);
+  const lock = {
+    password: await lockKeyWith(password, keyBytes, `${place}.password`),
+    recovery: await lockKeyWith(cleanCode(code), keyBytes, `${place}.recovery`)
+  };
+  localStorage.setItem(place, JSON.stringify(lock));
+  return code;
+}
+
+// The saved lock of a user: { state: "none" | "locked" | "damaged", lock }
+function readLock(id) {
+  const text = localStorage.getItem(userKey(id, LOCK_KEY));
+  if (text === null) {
+    // Encrypted data without its key must never get a new key
+    const isBroken = USER_DATA_KEYS.some((key) => isSealed(localStorage.getItem(userKey(id, key))));
+    return { state: isBroken ? "damaged" : "none" };
+  }
+  try {
+    const lock = JSON.parse(text);
+    const isGood = [lock.password, lock.recovery].every((box) => isSealed(box.sealed) && box.salt && box.rounds > 0);
+    return isGood ? { state: "locked", lock } : { state: "damaged" };
+  } catch (error) {
+    return { state: "damaged" };
+  }
+}
+
 // ---------- Saving and loading ----------
 // These always use the data of the active user.
+//
+// While a user is open, "vault" has their data as normal text, in memory only.
+// The browser's storage only gets the encrypted text.
+
+let vault = new Map();      // key -> text
+let vaultKey = null;        // the user's open key, or null while locked
+let saveCount = 0;          // how many times something was saved or removed
+const waiting = new Map();  // key -> length of the encrypted text that is still to be written
+const saveJobs = new Set(); // the encryption work that is still going on
 
 function storageKey(key) {
   return activeUser ? userKey(activeUser.id, key) : key;
 }
 
 function readSaved(key) {
-  return localStorage.getItem(storageKey(key));
+  if (!activeUser) return localStorage.getItem(key);
+  return vault.get(key) ?? null;
 }
 
 function writeSaved(key, text) {
-  localStorage.setItem(storageKey(key), text);
+  if (!activeUser) {
+    localStorage.setItem(key, text);
+    return;
+  }
+  if (!vaultKey) throw new Error("This user is locked.");
+  reserveSpace(key, text);
+  if (key === "cfw_account") localStorage.setItem(storageKey(LINK_KEY), JSON.parse(text).uid);
+  vault.set(key, text);
+  saveCount += 1;
+
+  // Encrypting takes a moment, so the browser's storage is written just after this
+  const job = seal(vaultKey, storageKey(key), text)
+    .then((sealed) => {
+      if (vault.get(key) !== text) return; // changed or removed again meanwhile
+      localStorage.setItem(storageKey(key), sealed);
+      waiting.delete(key);
+    })
+    .catch(() => window.alert(SAVE_PROBLEM))
+    .finally(() => saveJobs.delete(job));
+  saveJobs.add(job);
+}
+
+// Fails right away if the browser has no space for the encrypted text
+function reserveSpace(key, text) {
+  const before = waiting.get(key);
+  waiting.set(key, sealedLength(text));
+  let extra = 0;
+  waiting.forEach((length, name) => { extra += length - (localStorage.getItem(storageKey(name))?.length ?? 0); });
+  if (extra <= 0) return;
+  try {
+    localStorage.setItem("cfw_space_test", "x".repeat(extra));
+  } catch (error) {
+    if (before === undefined) waiting.delete(key);
+    else waiting.set(key, before);
+    throw error;
+  } finally {
+    localStorage.removeItem("cfw_space_test");
+  }
 }
 
 function removeSaved(key) {
   localStorage.removeItem(storageKey(key));
+  if (!activeUser) return;
+  if (key === "cfw_account") localStorage.removeItem(storageKey(LINK_KEY));
+  vault.delete(key);
+  waiting.delete(key);
+  saveCount += 1;
 }
+
+// Wait until everything is written
+async function finishSaving() {
+  while (saveJobs.size > 0) await Promise.all(saveJobs);
+}
+
+// Open the page again. Always use this instead of location.reload().
+async function restart() {
+  await finishSaving();
+  location.reload();
+}
+
+// Read one key from the browser's storage. Text that cannot be decrypted is returned
+// as it is, so it counts as damaged.
+async function readStored(key) {
+  const text = localStorage.getItem(storageKey(key));
+  return isSealed(text) ? unseal(vaultKey, storageKey(key), text).catch(() => text) : text;
+}
+
+// Read everything again from the browser's storage, because another tab may have changed it
+async function readVaultAgain() {
+  if (!vaultKey) return;
+  await finishSaving();
+  const countBefore = saveCount;
+  const found = new Map();
+  for (const key of USER_DATA_KEYS) {
+    const text = await readStored(key);
+    if (text !== null) found.set(key, text);
+  }
+  if (saveCount === countBefore) vault = found; // otherwise something newer was just saved
+}
+
+// Another tab saved this key: use it here too
+async function readKeyAgain(key) {
+  if (!vaultKey) return;
+  const place = storageKey(key);
+  const before = localStorage.getItem(place);
+  const text = await readStored(key);
+  if (waiting.has(key) || localStorage.getItem(place) !== before) return; // there is something newer
+  if (text === null) vault.delete(key);
+  else vault.set(key, text);
+}
+
+// Encrypt what was saved as normal text, from before passwords or by an old copy of the app.
+// If there is no space, everything is put back as it was.
+async function sealOldText() {
+  const old = USER_DATA_KEYS
+    .map((key) => ({ place: storageKey(key), text: localStorage.getItem(storageKey(key)) }))
+    .filter((item) => item.text !== null && !isSealed(item.text));
+  for (const item of old) {
+    item.sealed = await seal(vaultKey, item.place, item.text);
+    if (await unseal(vaultKey, item.place, item.sealed) !== item.text) throw new Error("The encrypted copy is not the same.");
+  }
+  try {
+    old.forEach((item) => localStorage.setItem(item.place, item.sealed));
+  } catch (error) {
+    old.forEach((item) => localStorage.setItem(item.place, item.text));
+    throw error;
+  }
+}
+
+// Open the active user with their key
+async function openVault(keyBytes) {
+  vaultKey = await importKey(keyBytes);
+  await sealOldText();
+  await readVaultAgain();
+}
+
+// Give the active user their first password. Returns the recovery code.
+async function protectUser(password) {
+  const keyBytes = randomBytes(32);
+  const code = await saveLock(activeUser.id, keyBytes, password);
+  try {
+    await openVault(keyBytes);
+  } catch (error) {
+    localStorage.removeItem(storageKey(LOCK_KEY));
+    vaultKey = null;
+    throw error;
+  }
+  // Move what was typed when the user was created out of the open list of users
+  const { province, targetAmount } = activeUser;
+  const linked = load("cfw_account", null);
+  try {
+    if (linked) localStorage.setItem(storageKey(LINK_KEY), linked.uid);
+    if ((province ?? targetAmount ?? null) !== null) {
+      save("cfw_start_v1", { province, targetAmount }, true);
+      await finishSaving();
+      changeUsers((latest) => latest.list.filter((user) => user.id === activeUser.id)
+        .forEach((user) => { user.province = null; user.targetAmount = null; }));
+    }
+  } catch (error) {
+    // No space for these two. The password is set and the data is encrypted.
+  }
+  return code;
+}
+
+// Do not close the page in the moment before the encrypted text is written
+window.addEventListener("beforeunload", (event) => {
+  if (saveJobs.size > 0) event.preventDefault();
+});
+
+// Leaving the page: empty the forms, and lock the user if someone comes back with "Back"
+window.addEventListener("pagehide", () => document.querySelectorAll("form").forEach((form) => form.reset()));
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted) location.reload();
+});
 
 // Read a saved value. If there is nothing (or it is damaged), use the fallback.
 function load(key, fallback) {
@@ -192,8 +469,9 @@ function save(key, value, isQuiet = false) {
   if (isNew && afterSave) afterSave(key);
 }
 
-let entries = load(ENTRIES_KEY, []);
-let goals = load(GOALS_KEY, null);
+// Filled by loadEverything, once the user is open
+let entries = [];
+let goals = null;
 
 // ---------- Date helpers ----------
 // Dates are stored as "YYYY-MM-DD" text, using your LOCAL date (never UTC).
@@ -2578,9 +2856,10 @@ async function fetchInsights() {
   }
 }
 
-const savedInsights = load(INSIGHTS_KEY, null);
-if (savedInsights && checkInsights(savedInsights).length === 0) insights = savedInsights;
-showInsights();
+function loadInsights() {
+  const saved = load(INSIGHTS_KEY, null);
+  return saved && checkInsights(saved).length === 0 ? saved : null;
+}
 
 // ---------- Simulator & Ledger: data ----------
 //
@@ -2803,7 +3082,7 @@ function loadLedger() {
   return { ...saved, dim_tax_rules: addMissingRules(saved.dim_tax_rules) };
 }
 
-let ledger = loadLedger();
+let ledger = emptyLedger();
 
 function saveLedger() {
   save(LEDGER_KEY, ledger);
@@ -3832,8 +4111,8 @@ function loadChecked(key, check, fallback) {
   return saved !== null && check(saved).length === 0 ? saved : fallback;
 }
 
-let profile = loadChecked(PROFILE_KEY, checkProfile, null);
-let debts = loadChecked(DEBTS_KEY, checkDebts, []);
+let profile = null;
+let debts = [];
 let cashView = 12; // months in each table row: 1, 3 or 12
 
 // ----- Account details -----
@@ -3860,7 +4139,7 @@ function checkDetails(value) {
   return value.flatMap((item, index) => checkFields(item, DETAIL_FIELDS, `Account details ${index + 1}: `));
 }
 
-let accountDetails = loadChecked(DETAILS_KEY, checkDetails, []);
+let accountDetails = [];
 
 function findDetails(product) {
   return accountDetails.find((item) => item.product === product) || {};
@@ -3945,7 +4224,7 @@ function fillProfileForm() {
     byId("profile-form").reset();
     byId("p-room-date").value = todayLocal();
     byId("p-bonus-month").value = 12;
-    byId("p-province").value = activeUser?.province ?? ""; // typed when the user was created
+    byId("p-province").value = load("cfw_start_v1", null)?.province ?? ""; // typed when the user was created
     showMatchFields();
     return;
   }
@@ -4955,7 +5234,7 @@ function moveText({ from, to, type, amount }) {
 // Each question is { label, hint, input, rule, apply }. "apply" writes the answer in a draft
 // copy of the saved data, so nothing changes until every answer is checked.
 
-function makeSelect(options, value) {
+function makeAnswerSelect(options, value) {
   const select = makeElement("select");
   select.add(new Option("Choose one", ""));
   Object.entries(options).forEach(([key, text]) => select.add(new Option(text, key)));
@@ -4963,7 +5242,7 @@ function makeSelect(options, value) {
   return select;
 }
 
-function makeInput(type, value, listId) {
+function makeAnswerInput(type, value, listId) {
   const input = makeElement("input");
   input.type = type;
   if (type === "number") {
@@ -4990,19 +5269,19 @@ function getAccountQuestions(account, onlyMissing) {
     });
   };
   if (!ACCOUNT_KINDS.includes(name)) {
-    ask("type", "Type of account", makeSelect(Object.fromEntries(ACCOUNT_KINDS.map((kind) => [kind, kind])), details.type));
+    ask("type", "Type of account", makeAnswerSelect(Object.fromEntries(ACCOUNT_KINDS.map((kind) => [kind, kind])), details.type));
   }
-  ask("institution", "Bank or company", makeInput("text", details.institution, "bank-names"));
+  ask("institution", "Bank or company", makeAnswerInput("text", details.institution, "bank-names"));
   if (account.type !== "Chequing" || !onlyMissing) {
-    if (!(onlyMissing && account.type === "GIC")) ask("holding", "What it holds", makeSelect(HOLDINGS, details.holding));
+    if (!(onlyMissing && account.type === "GIC")) ask("holding", "What it holds", makeAnswerSelect(HOLDINGS, details.holding));
   }
   if (account.kind !== "invested" || !onlyMissing) {
-    ask("ratePct", "Interest rate (% a year)", makeInput("number", details.ratePct),
+    ask("ratePct", "Interest rate (% a year)", makeAnswerInput("number", details.ratePct),
       account.isAssumed && account.rate !== null ? `Using ${account.rate}% until you fill this in.` : "Leave empty for funds and stocks.");
   }
-  if (account.kind === "gic" || !onlyMissing) ask("maturityDate", "GIC maturity date", makeInput("date", details.maturityDate));
+  if (account.kind === "gic" || !onlyMissing) ask("maturityDate", "GIC maturity date", makeAnswerInput("date", details.maturityDate));
   if (account.holding === "fund" || !onlyMissing) {
-    ask("merPct", "Fund fee, or MER (% a year)", makeInput("number", details.merPct),
+    ask("merPct", "Fund fee, or MER (% a year)", makeAnswerInput("number", details.merPct),
       account.holding === "fund" && !isKnown("merPct") ? `Using ${DEFAULT_FUND_FEE}% until you fill this in.` : "Shown as MER in the fund facts.");
   }
   return questions;
@@ -5012,7 +5291,7 @@ function getAccountQuestions(account, onlyMissing) {
 function getMissingQuestions(plan) {
   const questions = plan.accounts.flatMap((account) => getAccountQuestions(account, true));
   debts.filter((debt) => debt.balance > 0 && !debt.institution).forEach((debt) => questions.push({
-    label: "Bank or company", group: debt.label, input: makeInput("text", "", "bank-names"), rule: DEBT_FIELDS.institution,
+    label: "Bank or company", group: debt.label, input: makeAnswerInput("text", "", "bank-names"), rule: DEBT_FIELDS.institution,
     apply: (draft, value) => { draft.debts = draft.debts.map((item) => (item.id === debt.id ? { ...item, institution: value } : item)); }
   }));
   if (!profile) return questions;
@@ -5023,20 +5302,20 @@ function getMissingQuestions(plan) {
   });
   const saved = profile.plan || {};
   if (profile.income.grossAnnual === null) {
-    ask("Yearly pay before tax ($)", makeInput("number"), PROFILE_FIELDS["income.grossAnnual"], `Using a ${EXAMPLE_TAX_RATE}% tax rate until you fill this in.`,
+    ask("Yearly pay before tax ($)", makeAnswerInput("number"), PROFILE_FIELDS["income.grossAnnual"], `Using a ${EXAMPLE_TAX_RATE}% tax rate until you fill this in.`,
       (draft, value) => { draft.income.grossAnnual = value; });
   }
   if (profile.monthlyExpenses <= 0) {
-    ask("Monthly living expenses ($)", makeInput("number"), PROFILE_FIELDS.monthlyExpenses, "Without this, the plan cannot tell what you need for emergencies.",
+    ask("Monthly living expenses ($)", makeAnswerInput("number"), PROFILE_FIELDS.monthlyExpenses, "Without this, the plan cannot tell what you need for emergencies.",
       (draft, value) => { draft.monthlyExpenses = value; });
   }
   const askPlan = (key, label, input, hint) => {
     if ((saved[key] ?? null) === null) ask(label, input, PROFILE_FIELDS[`plan.${key}`], hint, (draft, value) => { draft.plan = { ...draft.plan, [key]: value }; });
   };
-  askPlan("emergencyMonths", "Emergency fund (months of expenses)", makeInput("number"), `Using ${BUFFER_MONTHS} months until you fill this in.`);
-  askPlan("goal", "Main goal", makeSelect(GOALS));
-  askPlan("horizon", "When you need this money", makeSelect(HORIZONS), "Using under 3 years, the most careful choice, until you fill this in.");
-  askPlan("risk", "Comfort with ups and downs", makeSelect(RISKS), "Using medium until you fill this in.");
+  askPlan("emergencyMonths", "Emergency fund (months of expenses)", makeAnswerInput("number"), `Using ${BUFFER_MONTHS} months until you fill this in.`);
+  askPlan("goal", "Main goal", makeAnswerSelect(GOALS));
+  askPlan("horizon", "When you need this money", makeAnswerSelect(HORIZONS), "Using under 3 years, the most careful choice, until you fill this in.");
+  askPlan("risk", "Comfort with ups and downs", makeAnswerSelect(RISKS), "Using medium until you fill this in.");
 
   // Typing room here means "today", so the other amounts are brought up to today too
   const room = getRoom(plan.today);
@@ -5044,7 +5323,7 @@ function getMissingQuestions(plan) {
   const usesFhsa = saved.goal === "home" || plan.accounts.some((account) => account.type === "FHSA");
   if (isEasy) {
     ROOM_INPUTS.filter(([, type]) => !room[type] && (type !== "FHSA" || usesFhsa)).forEach(([, type]) => {
-      ask(`${type} room today ($)`, makeInput("number"), ROOM_FIELDS[type], `From CRA My Account. No money goes to your ${type} in this plan until you fill this in.`,
+      ask(`${type} room today ($)`, makeAnswerInput("number"), ROOM_FIELDS[type], `From CRA My Account. No money goes to your ${type} in this plan until you fill this in.`,
         (draft, value) => {
           const others = Object.fromEntries(ROOM_INPUTS.map(([, other]) => [other, room[other] ? room[other].left : null]));
           draft.room = { ...others, ...draft.newRoom, [type]: value, date: plan.today, savedAt: Date.now() };
@@ -5732,7 +6011,7 @@ function loadAdvice() {
   return saved !== null && checkFields(saved, ADVICE_FIELDS, "").length === 0 ? saved : null;
 }
 
-let advice = loadAdvice();
+let advice = null;
 
 function makeAdviceCard() {
   const card = makeElement("div", undefined, "macro-card advice-card");
@@ -5894,7 +6173,7 @@ byId("backup-file").addEventListener("change", async () => {
     account.hasChanges = true;
     saveAccount();
   }
-  location.reload();
+  restart();
 });
 
 // ---------- Accounts ----------
@@ -5908,7 +6187,7 @@ const hasAccounts = Boolean(FIREBASE.apiKey && FIREBASE.projectId) && /^https?:$
 // { uid, email, refreshToken, version, hasChanges, needsSignIn }, or null.
 //   version    - the account's version that this browser last had
 //   hasChanges - this browser has something the account does not have yet
-let account = hasAccounts ? load(ACCOUNT_KEY, null) : null;
+let account = null;
 let session = null;    // also has the short-lived key, which is never saved
 let sendTimer = null;
 let isSending = false;
@@ -6140,7 +6419,7 @@ async function signOut() {
   account = null;
   if (choice === "remove") USER_DATA_KEYS.forEach(removeSaved);
   else removeSaved(ACCOUNT_KEY);
-  location.reload();
+  restart();
 }
 
 async function startAccounts() {
@@ -6209,15 +6488,17 @@ async function startAccounts() {
   };
 
   // Another tab of this browser changed something: use it here too
-  window.addEventListener("storage", (event) => {
-    if (event.key === storageKey(ACCOUNT_KEY)) {
+  window.addEventListener("storage", async (event) => {
+    const changed = [ACCOUNT_KEY, ...BACKUP_KEYS].find((key) => event.key === storageKey(key));
+    if (changed) await readKeyAgain(changed);
+    if (changed === ACCOUNT_KEY) {
       const other = load(ACCOUNT_KEY, null);
-      if (!other || !account || other.uid !== account.uid) location.reload(); // signed in or out there
+      if (!other || !account || other.uid !== account.uid) restart(); // signed in or out there
       else {
         account = other;
         showAccount();
       }
-    } else if (BACKUP_KEYS.some((key) => event.key === storageKey(key))) {
+    } else if (changed) {
       try {
         readAllSavedData();
         showEverything();
@@ -6243,7 +6524,7 @@ async function openUser(id) {
   }
   changeUsers((latest) => { latest.activeId = id; });
   location.hash = "#/overview";
-  location.reload();
+  restart();
 }
 
 function showUsers() {
@@ -6254,8 +6535,13 @@ function showUsers() {
   const rows = users.list.map((user) => {
     const isActive = user.id === activeUser.id;
     const buttons = makeElement("div", undefined, "row-buttons");
-    const actions = [["Rename", () => startUserForm(user)], ["Delete", () => deleteUser(user), "delete"]];
-    if (!isActive) actions.unshift(["Open", () => openUser(user.id)]);
+    // Only an open user can be changed. The others ask for their password first.
+    let actions = isActive ? [] : [["Open", () => openUser(user.id)]];
+    if (isActive && vaultKey) actions = [
+      ["Rename", () => startUserForm(user)],
+      ["Change password", () => { byId("users-dialog").close(); showLock("change"); }],
+      ["Delete", () => deleteUser(user), "delete"]
+    ];
     actions.forEach(([text, onClick, className]) => {
       const button = makeButton(text, onClick, className);
       button.setAttribute("aria-label", `${text} ${user.name}`);
@@ -6315,32 +6601,27 @@ byId("user-form").addEventListener("submit", (event) => {
 });
 
 function deleteUser(user) {
-  let saved = null;
-  try {
-    saved = JSON.parse(localStorage.getItem(userKey(user.id, ACCOUNT_KEY)));
-  } catch (error) {
-    // No online account
-  }
-  let online = "There is no online copy, so back up first if you may need it.";
+  const saved = load(ACCOUNT_KEY, null);
+  let online = vaultKey
+    ? "There is no online copy, so back up first if you may need it."
+    : "This user is locked, so the app cannot make a backup or tell whether an online copy is up to date.";
   if (saved) online = saved.hasChanges
     ? `⚠ Some changes are not in the online account of ${saved.email} yet, and would be lost.`
     : `The copy in the online account of ${saved.email} is not deleted.`;
   if (!window.confirm(`Delete "${user.name}" and all their data on this device? ${online} This cannot be undone.`)) return;
 
-  const isActive = user.id === activeUser.id;
-  if (isActive) { // nothing may be saved for this user any more
-    clearTimeout(sendTimer);
-    afterSave = null;
-  }
+  // Only the active user can be deleted. Nothing may be saved for this user any more.
+  clearTimeout(sendTimer);
+  afterSave = null;
+  vault.clear();
+  vaultKey = null;
   changeUsers((latest) => {
     latest.list = latest.list.filter((other) => other.id !== user.id);
     if (latest.activeId === user.id) latest.activeId = latest.list[0]?.id ?? null;
   });
-  USER_DATA_KEYS.forEach((key) => localStorage.removeItem(userKey(user.id, key)));
-  if (isActive) {
-    location.hash = "#/overview";
-    location.reload();
-  } else showUsers();
+  [...USER_DATA_KEYS, LOCK_KEY, LINK_KEY].forEach((key) => localStorage.removeItem(userKey(user.id, key)));
+  location.hash = "#/overview";
+  restart();
 }
 
 [...byId("p-province").options].forEach((option) => byId("user-province").add(new Option(option.text, option.value)));
@@ -6357,7 +6638,9 @@ window.addEventListener("storage", (event) => {
   const latest = readUsers();
   if (!latest.list.some((user) => user.id === activeUser.id)) {
     afterSave = null;
-    location.reload();
+    vault.clear(); // so nothing is written for a deleted user
+    vaultKey = null;
+    restart();
     return;
   }
   users = latest;
@@ -6365,6 +6648,140 @@ window.addEventListener("storage", (event) => {
   showUsers();
   showOverview();
 });
+
+// ---------- Lock screen ----------
+//
+// Shown until the active user's password is typed. See Privacy in specs/009/spec.md.
+
+const MIN_PASSWORD = 10;
+
+const LOCK_SCREENS = {
+  open: { title: "Open", text: "Type this user's password. Their data is encrypted, so nobody can read it without it.", first: "Password", button: "Open" },
+  create: { title: "Protect", text: "Choose a password for this user. Everything already saved is kept, and will be encrypted. Until then, nothing is shown.", button: "Set password" },
+  recover: { title: "New password for", text: "Type the recovery code you saved when you set the password.", first: "Recovery code", button: "Set new password" },
+  change: { title: "Change the password of", text: "You will also get a new recovery code. The old one stops working.", first: "Current password", button: "Change password" }
+};
+
+let lockScreen = null;   // the name of the screen shown now
+let isStarted = false;   // true once the user's data is on screen
+let isLockBusy = false;
+
+function showLock(name) {
+  lockScreen = name;
+  const screen = LOCK_SCREENS[name];
+  document.body.classList.add("locked");
+  byId("lock-form").reset();
+  byId("lock-form").hidden = false;
+  byId("lock-done").hidden = true;
+  byId("lock-message").textContent = "";
+  byId("lock-title").textContent = `${screen.title} ${activeUser.name}`;
+  byId("lock-text").textContent = screen.text;
+  byId("lock-button").textContent = screen.button;
+
+  byId("lock-first-label").hidden = !screen.first;
+  byId("lock-first-name").textContent = screen.first ?? "";
+  byId("lock-first").required = Boolean(screen.first);
+  byId("lock-first").type = name === "recover" ? "text" : "password";
+  const hasNew = name !== "open";
+  byId("lock-new-fields").hidden = !hasNew;
+  byId("lock-new").required = hasNew;
+  byId("lock-again").required = hasNew;
+
+  byId("lock-forgot").hidden = name !== "open";
+  byId("lock-delete").hidden = name !== "recover";
+  byId("lock-cancel").hidden = !["recover", "change"].includes(name);
+  byId(screen.first ? "lock-first" : "lock-new").focus();
+}
+
+// Show the recovery code, the only time it can be read
+function showRecoveryCode(code) {
+  byId("lock-form").reset();
+  byId("lock-form").hidden = true;
+  byId("lock-done").hidden = false;
+  byId("lock-title").textContent = "Save your recovery code";
+  byId("lock-text").textContent = "If you forget your password, this code is the only way to open this user on this device. " +
+    "Write it down or keep it somewhere only you can see. It is not shown again.";
+  byId("lock-code").textContent = code;
+  byId("lock-saved").checked = false;
+  byId("lock-continue").disabled = true;
+}
+
+// The user is open: show the app
+function leaveLock() {
+  byId("lock-code").textContent = "";
+  document.body.classList.remove("locked");
+  if (!isStarted) startApp();
+}
+
+// Check what was typed and do it. Returns the new recovery code, or null when just opening.
+async function useLock(first, password) {
+  const id = activeUser.id;
+  const { state, lock } = readLock(id);
+  if (state === "damaged") throw new Error("The key of this user is damaged or missing, so the data cannot be opened. Nothing was changed.");
+  if (lockScreen === "create") {
+    if (state !== "none") { // done in another tab meanwhile
+      restart();
+      return null;
+    }
+    try {
+      return await protectUser(password);
+    } catch (error) {
+      const reason = error.name === "QuotaExceededError" ? "This browser has no space left" : "The data could not be encrypted";
+      throw new Error(`${reason}, so the password was not set and nothing was changed.`);
+    }
+  }
+
+  const isRecovery = lockScreen === "recover";
+  const place = `${userKey(id, LOCK_KEY)}.${isRecovery ? "recovery" : "password"}`;
+  let keyBytes;
+  try {
+    keyBytes = await unlockKeyWith(isRecovery ? cleanCode(first) : first, isRecovery ? lock.recovery : lock.password, place);
+  } catch (error) {
+    throw new Error(isRecovery ? "This recovery code is not correct." : "This password is not correct.");
+  }
+  const code = lockScreen === "open" ? null : await saveLock(id, keyBytes, password);
+  if (!vaultKey) await openVault(keyBytes);
+  return code;
+}
+
+byId("lock-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (isLockBusy) return;
+  const message = byId("lock-message");
+  const password = byId("lock-new").value;
+  if (lockScreen !== "open") {
+    let problem = "";
+    if (password.length < MIN_PASSWORD) problem = `Use at least ${MIN_PASSWORD} characters. A few words together are easy to remember.`;
+    else if (password !== byId("lock-again").value) problem = "The two new passwords are not the same.";
+    if (problem) {
+      message.textContent = problem;
+      return;
+    }
+  }
+  isLockBusy = true;
+  byId("lock-button").disabled = true;
+  message.textContent = "One moment…";
+  try {
+    const code = await useLock(byId("lock-first").value, password);
+    if (code) showRecoveryCode(code);
+    else if (vaultKey) leaveLock();
+  } catch (error) {
+    message.textContent = `⚠ ${error.message}`;
+    byId("lock-first").value = "";
+  }
+  isLockBusy = false;
+  byId("lock-button").disabled = false;
+});
+
+byId("lock-saved").addEventListener("change", () => { byId("lock-continue").disabled = !byId("lock-saved").checked; });
+byId("lock-continue").addEventListener("click", leaveLock);
+byId("lock-forgot").addEventListener("click", () => showLock("recover"));
+byId("lock-delete").addEventListener("click", () => deleteUser(activeUser));
+byId("lock-cancel").addEventListener("click", () => {
+  if (lockScreen === "change") leaveLock();
+  else showLock("open");
+});
+byId("lock-now").addEventListener("click", () => openUser(activeUser.id));
 
 // ---------- Menu ----------
 //
@@ -6512,6 +6929,7 @@ async function updateEverything() {
     note = await fetchInsights() || note;
 
     undo = rememberResults();
+    await readVaultAgain();
     readAllSavedData();
     byId("entry-date").max = todayLocal(); // the page may have been open since yesterday
     showEverything();
@@ -6532,7 +6950,6 @@ async function updateEverything() {
 }
 
 byId("update-button").addEventListener("click", updateEverything);
-showLastUpdate();
 
 // ---------- Website and iPhone app ----------
 
@@ -6553,13 +6970,43 @@ byId("flame-hint").textContent =
 function fillGoalsForm() {
   byId("current-age").value = goals ? goals.currentAge : "";
   byId("retirement-age").value = goals ? goals.retirementAge : "";
-  byId("target-amount").value = goals ? goals.targetAmount : activeUser?.targetAmount ?? "";
+  byId("target-amount").value = goals ? goals.targetAmount : load("cfw_start_v1", null)?.targetAmount ?? "";
   byId("inflation-rate").value = goals ? goals.inflationRate : "";
 }
-fillGoalsForm();
-fillProfileForm();
+
+// Read the open user's data. Damaged parts count as empty, so the rest still opens.
+function loadEverything() {
+  entries = load(ENTRIES_KEY, []);
+  goals = load(GOALS_KEY, null);
+  insights = loadInsights();
+  ledger = loadLedger();
+  profile = loadChecked(PROFILE_KEY, checkProfile, null);
+  debts = loadChecked(DEBTS_KEY, checkDebts, []);
+  accountDetails = loadChecked(DETAILS_KEY, checkDetails, []);
+  advice = loadAdvice();
+  account = hasAccounts ? load(ACCOUNT_KEY, null) : null;
+}
+
+// Show the app, once the user is open
+function startApp() {
+  isStarted = true;
+  loadEverything();
+  showLastUpdate();
+  fillGoalsForm();
+  fillProfileForm();
+  showUsers();
+  showInsights();
+  showLedger();
+  showEverything();
+  showView();
+  startAccounts().then(fetchInsights);
+}
 
 showUsers();
-showEverything();
-showView();
-startAccounts().then(fetchInsights);
+if (!activeUser) leaveLock(); // the browser does not let the app save, so there are no users
+else if (!window.crypto?.subtle) {
+  showLock("open");
+  byId("lock-form").hidden = true;
+  byId("lock-text").textContent = "This browser cannot encrypt data here, so the app will not open this user. " +
+    "Nothing was changed. Use a current version of Chrome, Edge, Firefox or Safari, and a web address that starts with https.";
+} else showLock(readLock(activeUser.id).state === "none" ? "create" : "open");
