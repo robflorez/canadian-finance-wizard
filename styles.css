@@ -1,0 +1,773 @@
+/* The look is based on Canada's purple polymer $10 bill.
+   Green and red are kept for good and bad results only. */
+
+/* Colours and fonts used across the app. Change them here to restyle everything. */
+:root {
+  --background: #ffffff;
+  --tint: #f1eef7;
+  --text: #251c3a;
+  --muted: #5f5873;
+  --accent: #55348b;
+  --accent-dark: #38205f;
+  --border: #cfc7df;
+  --field-border: #8b80a3;
+  --good: #1b6e43;
+  --bad: #b3202a;
+
+  /* Chart lines, chosen so colour-blind readers can tell them apart */
+  --chart-1: #7a4fd0;
+  --chart-2: #b8720b;
+  --chart-3: #00918f;
+
+  /* Fonts already on the computer, so nothing is downloaded */
+  --heading-font: Bahnschrift, "DIN Alternate", "Segoe UI", system-ui, sans-serif;
+  --body-font: "Segoe UI", system-ui, Arial, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: var(--body-font);
+  background: var(--background);
+  color: var(--text);
+  line-height: 1.5;
+}
+
+/* The purple band fills the screen, but its text lines up with the page below */
+header {
+  padding: 40px max(16px, calc((100% - 968px) / 2));
+  color: #fff;
+  background-color: var(--accent-dark);
+  /* Two sets of fine rings that cross, like the engraved lines on a bill */
+  background-image:
+    linear-gradient(90deg, var(--accent-dark) 45%, transparent 85%),
+    repeating-radial-gradient(circle at 82% 130%, transparent 0 7px, rgba(255, 255, 255, 0.22) 7px 8px),
+    repeating-radial-gradient(circle at 100% -40%, transparent 0 7px, rgba(255, 255, 255, 0.22) 7px 8px);
+}
+
+header p {
+  max-width: 48ch;
+  margin: 8px 0 0;
+}
+
+h1,
+h2,
+h3 {
+  font-family: var(--heading-font);
+  line-height: 1.2;
+}
+
+h1 {
+  margin: 0;
+  font-size: 2.5rem;
+  font-weight: 600;
+}
+
+h2 {
+  margin: 0 0 16px;
+  font-size: 1.5rem;
+  font-weight: 600;
+  color: var(--accent-dark);
+}
+
+h3 {
+  margin: 24px 0 8px;
+  font-size: 1.1rem;
+  font-weight: 600;
+}
+
+/* Update bar: stays at the top while scrolling */
+.update-bar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  padding: 8px max(16px, calc((100% - 968px) / 2));
+  font-size: 0.875rem;
+  background: var(--background);
+  border-bottom: 1px solid var(--border);
+}
+
+.update-bar button {
+  flex: none;
+  font-size: 1rem;
+}
+
+.update-bar .good {
+  color: var(--good);
+}
+
+.update-bar .bad {
+  color: var(--bad);
+}
+
+.spinner {
+  display: none;
+  width: 16px;
+  height: 16px;
+  margin-right: 8px;
+  vertical-align: -2px;
+  border: 2px solid rgba(255, 255, 255, 0.4);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+.busy .spinner {
+  display: inline-block;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+/* A file field that looks like a button */
+.file-button {
+  position: relative;
+  min-height: 44px;
+  margin: 0;
+  padding: 8px 24px;
+  color: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+}
+
+.file-button input {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.file-button:focus-within {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Two columns on wide screens */
+main {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 24px;
+  max-width: 1000px;
+  margin: 0 auto;
+  padding: 24px 16px 48px;
+}
+
+/* The two forms sit on a tinted panel: this is where you type */
+.card {
+  min-width: 0;
+  padding: 24px;
+  background: var(--tint);
+  border-radius: 4px;
+}
+
+/* Results sit directly on the page, separated by a line */
+.card.wide {
+  grid-column: 1 / -1;
+  padding: 24px 0 0;
+  background: none;
+  border-top: 2px solid var(--accent-dark);
+  border-radius: 0;
+}
+
+/* The import panel uses the full width, because its table is wide */
+.card.import {
+  grid-column: 1 / -1;
+}
+
+/* Forms */
+label {
+  display: block;
+  margin-bottom: 16px;
+  font-weight: 600;
+}
+
+/* Keep hidden elements hidden, even labels */
+[hidden] {
+  display: none;
+}
+
+input,
+select,
+textarea {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  margin-top: 4px;
+  padding: 8px 10px;
+  font: inherit;
+  font-weight: 400;
+  color: var(--text);
+  background: #fff;
+  border: 1px solid var(--field-border);
+  border-radius: 4px;
+}
+
+small,
+.hint,
+.message {
+  color: var(--muted);
+  font-weight: 400;
+  font-size: 0.875rem;
+}
+
+.hint {
+  max-width: 75ch;
+  margin: 0 0 8px;
+}
+
+button {
+  min-height: 44px;
+  padding: 8px 24px;
+  font: inherit;
+  font-weight: 600;
+  color: #fff;
+  background: var(--accent);
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+button:hover {
+  background: var(--accent-dark);
+}
+
+button.secondary {
+  color: var(--accent);
+  background: transparent;
+  border: 1px solid var(--accent);
+}
+
+button.secondary:hover {
+  color: #fff;
+}
+
+/* Small fields inside the import table */
+#review-rows {
+  margin-bottom: 16px;
+}
+
+#review-rows input {
+  min-width: 120px;
+  margin: 0;
+}
+
+#review-rows input[type="checkbox"] {
+  width: 24px;
+  min-width: 24px;
+  min-height: 24px;
+}
+
+#review-rows td:last-child {
+  min-width: 220px;
+  white-space: normal;
+}
+
+/* Clear outline for people who use the keyboard */
+:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Small outlined button used in the history table */
+button.delete {
+  min-height: 32px;
+  padding: 2px 12px;
+  color: var(--bad);
+  background: transparent;
+  border: 1px solid var(--bad);
+}
+
+button.delete:hover {
+  color: #fff;
+  background: var(--bad);
+}
+
+/* Tables: scroll sideways if the screen is too narrow */
+.table-wrapper {
+  overflow-x: auto;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  /* Digits all have the same width, so amounts line up */
+  font-variant-numeric: tabular-nums;
+}
+
+th,
+td {
+  padding: 10px 12px;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+  font-size: 0.9rem;
+}
+
+th {
+  color: var(--muted);
+  font-weight: 600;
+  vertical-align: bottom;
+}
+
+td {
+  white-space: nowrap;
+}
+
+/* Amounts and percentages line up on the right */
+#performance th:nth-child(n + 2):nth-child(-n + 6),
+#performance td:nth-child(n + 2):nth-child(-n + 6),
+#history th:nth-child(3),
+#history td:nth-child(3),
+#history th:nth-child(4),
+#history td:nth-child(4) {
+  text-align: right;
+}
+
+tr.total td {
+  font-weight: 700;
+  background: var(--tint);
+}
+
+.good {
+  color: var(--good);
+}
+
+.bad {
+  color: var(--bad);
+}
+
+/* Opportunities: each one is a row that opens when clicked */
+.opportunity {
+  border-bottom: 1px solid var(--border);
+}
+
+.opportunity summary {
+  padding: 12px 4px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.opportunity summary:hover {
+  background: var(--tint);
+}
+
+.opportunity[open] {
+  padding-bottom: 16px;
+}
+
+.opportunity h4 {
+  margin: 12px 0 0 20px;
+  font-size: 0.875rem;
+  color: var(--accent);
+}
+
+.opportunity p,
+.opportunity ol {
+  max-width: 75ch;
+  margin: 2px 0 0 20px;
+}
+
+.opportunity a {
+  color: var(--accent);
+}
+
+.priority {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 0 8px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  background: var(--tint);
+  border-radius: 4px;
+}
+
+.priority.high {
+  color: #fff;
+  background: var(--accent);
+}
+
+/* Macro & Affordability */
+.macro > summary {
+  cursor: pointer;
+}
+
+.macro > summary h2 {
+  display: inline;
+}
+
+.macro-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 16px;
+}
+
+.macro-bar p {
+  margin: 4px 0 0;
+}
+
+.macro-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 24px;
+}
+
+.macro-grid.two {
+  grid-template-columns: 1fr 1fr;
+}
+
+.macro-card {
+  min-width: 0;
+  padding: 16px;
+  background: var(--tint);
+  border-radius: 4px;
+  overflow-wrap: anywhere;
+}
+
+.macro-card h4 {
+  margin: 8px 0 0;
+  font-size: 1rem;
+}
+
+.macro-card h4:first-child {
+  margin: 0;
+  font-size: 0.95rem;
+  color: var(--muted);
+}
+
+.macro-card p {
+  margin: 4px 0 0;
+}
+
+.macro-card .big {
+  font-family: var(--heading-font);
+  font-size: 1.5rem;
+  font-weight: 600;
+}
+
+.macro-card a {
+  color: var(--accent);
+}
+
+/* Small labels, such as a category or an account */
+.tag {
+  display: inline-block;
+  padding: 0 8px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--accent-dark);
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.tag.large {
+  margin-top: 8px;
+  padding: 4px 12px;
+  font-size: 1.1rem;
+}
+
+.tag.good {
+  color: var(--good);
+  border-color: var(--good);
+}
+
+.tag.bad {
+  color: var(--bad);
+  border-color: var(--bad);
+}
+
+/* The cards are tinted, so these badges need a white background to stand out */
+.macro-card .priority:not(.high) {
+  background: #fff;
+}
+
+.tag.strong {
+  color: #fff;
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+/* Category filters */
+.pills,
+.macro-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pills {
+  margin-bottom: 16px;
+}
+
+.pills button {
+  padding: 4px 16px;
+  color: var(--accent);
+  background: transparent;
+  border: 1px solid var(--accent);
+  border-radius: 22px;
+}
+
+.pills button:hover,
+.pills button[aria-pressed="true"] {
+  color: #fff;
+  background: var(--accent);
+}
+
+dialog {
+  width: min(600px, calc(100% - 32px));
+  padding: 24px;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+dialog::backdrop {
+  background: rgba(37, 28, 58, 0.6);
+}
+
+/* Simulator & Ledger */
+button.small {
+  min-height: 36px;
+  padding: 4px 12px;
+  font-size: 0.9rem;
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.sim-fields {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 0 16px;
+  align-items: start;
+  margin-top: 8px;
+}
+
+/* A tick box beside its text */
+label.check {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.sim-fields label.check {
+  grid-column: 1 / -1;
+}
+
+label.check input {
+  flex: none;
+  width: 24px;
+  min-height: 24px;
+  margin: 0;
+}
+
+.macro-grid.five {
+  grid-template-columns: repeat(5, 1fr);
+  gap: 12px;
+}
+
+/* Five cards share the row, so the amounts are a little smaller */
+.macro-grid.five .big {
+  font-size: 1.2rem;
+}
+
+.macro-card.warning {
+  box-shadow: inset 0 0 0 1px var(--bad);
+}
+
+.tag.warning {
+  color: var(--bad);
+  border-color: var(--bad);
+}
+
+th.number,
+td.number {
+  text-align: right;
+}
+
+.row-buttons {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.row-buttons button {
+  min-height: 32px;
+  padding: 2px 12px;
+}
+
+.save-bar {
+  display: flex;
+  gap: 16px;
+  align-items: flex-end;
+}
+
+.save-bar label {
+  flex: 1;
+  max-width: 360px;
+  margin: 0;
+}
+
+/* Chart */
+.chart {
+  position: relative;
+  margin-bottom: 16px;
+}
+
+.chart svg {
+  display: block;
+  touch-action: pan-y;
+}
+
+.chart text {
+  font-size: 12px;
+  fill: var(--muted);
+}
+
+.chart .grid {
+  stroke: var(--tint);
+}
+
+.chart .line {
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.chart .pointer {
+  stroke: var(--field-border);
+}
+
+.chart .dot {
+  stroke: #fff;
+  stroke-width: 2;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin-bottom: 8px;
+  font-size: 0.875rem;
+}
+
+.key {
+  display: inline-block;
+  width: 16px;
+  height: 3px;
+  margin-right: 6px;
+  vertical-align: middle;
+}
+
+.tooltip {
+  position: absolute;
+  top: 40px;
+  padding: 8px 12px;
+  font-size: 0.875rem;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  box-shadow: 0 2px 8px rgba(37, 28, 58, 0.2);
+  pointer-events: none;
+}
+
+/* A window that sits on the right side of the screen */
+dialog.drawer {
+  width: min(420px, 100%);
+  height: 100%;
+  max-height: 100%;
+  margin: 0 0 0 auto;
+  border-radius: 0;
+}
+
+dialog.wide-dialog {
+  width: min(760px, calc(100% - 32px));
+}
+
+#rules-table {
+  margin-bottom: 16px;
+}
+
+#rules-table input {
+  min-width: 110px;
+  margin: 0;
+}
+
+/* Peak periods */
+.peaks {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 24px;
+}
+
+.peak h3 {
+  margin: 0;
+  font-size: 0.95rem;
+  color: var(--muted);
+}
+
+.peak p {
+  margin: 4px 0 0;
+}
+
+.peak .big {
+  font-family: var(--heading-font);
+  font-size: 1.5rem;
+  font-weight: 600;
+}
+
+/* One column on phones */
+@media (max-width: 650px) {
+  header {
+    padding-top: 24px;
+    padding-bottom: 24px;
+  }
+
+  h1 {
+    font-size: 2rem;
+  }
+
+  main,
+  .peaks,
+  .macro-grid,
+  .macro-grid.two,
+  .macro-grid.five {
+    grid-template-columns: 1fr;
+  }
+
+  .sim-fields {
+    grid-template-columns: 1fr;
+  }
+
+  .save-bar {
+    display: block;
+  }
+
+  .save-bar button {
+    width: 100%;
+    margin-top: 8px;
+  }
+
+  .card {
+    padding: 16px;
+  }
+
+  form button {
+    width: 100%;
+  }
+}

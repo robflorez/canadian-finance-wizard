@@ -1,0 +1,3299 @@
+// Canadian Finance Wizard
+// Everything is saved in your browser's localStorage. Nothing is sent anywhere.
+
+// ---------- Settings ----------
+
+// Contributions of this amount or more get a 🔥
+const SIGNIFICANT_AMOUNT = 1000;
+
+// Names of the "drawers" we use in localStorage
+const ENTRIES_KEY = "cfw.entries";
+const GOALS_KEY = "cfw.goals";
+
+const MONTH_NAMES = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December"
+];
+
+// Formats numbers as Canadian dollars, e.g. $1,234.50
+const money = new Intl.NumberFormat("en-CA", { style: "currency", currency: "CAD" });
+
+// ---------- Saving and loading ----------
+
+// Read a saved value. If there is nothing (or it is damaged), use the fallback.
+function load(key, fallback) {
+  try {
+    const saved = JSON.parse(localStorage.getItem(key));
+    return saved === null ? fallback : saved;
+  } catch (error) {
+    return fallback;
+  }
+}
+
+function save(key, value) {
+  localStorage.setItem(key, JSON.stringify(value));
+}
+
+let entries = load(ENTRIES_KEY, []);
+let goals = load(GOALS_KEY, null);
+
+// ---------- Date helpers ----------
+// Dates are stored as "YYYY-MM-DD" text, using your LOCAL date (never UTC).
+
+function todayLocal() {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+// Turn "YYYY-MM-DD" into a Date at local midnight
+function toLocalDate(text) {
+  const [year, month, day] = text.split("-").map(Number);
+  return new Date(year, month - 1, day);
+}
+
+function daysBetween(startText, endText) {
+  const millisecondsPerDay = 24 * 60 * 60 * 1000;
+  // Math.round absorbs the 23 or 25 hour days caused by daylight saving time
+  return Math.round((toLocalDate(endText) - toLocalDate(startText)) / millisecondsPerDay);
+}
+
+// ---------- Page helpers ----------
+
+function byId(id) {
+  return document.getElementById(id);
+}
+
+// Create an element with some text. Using textContent keeps typed text safe.
+function makeElement(tag, text, className) {
+  const element = document.createElement(tag);
+  if (text !== undefined) element.textContent = text;
+  if (className) element.className = className;
+  return element;
+}
+
+// Build a table from a list of headings and a list of rows.
+// Each heading is plain text or { text, className }.
+// Each cell is plain text, { text, className }, or an element such as a button.
+function makeTable(headings, rows) {
+  const wrapper = makeElement("div", undefined, "table-wrapper");
+  const table = makeElement("table");
+
+  const headRow = table.createTHead().insertRow();
+  headings.forEach((heading) => {
+    const value = typeof heading === "string" ? { text: heading } : heading;
+    headRow.appendChild(makeElement("th", value.text, value.className));
+  });
+
+  const body = table.createTBody();
+  rows.forEach((row) => {
+    const tableRow = body.insertRow();
+    tableRow.className = row.className || "";
+    row.cells.forEach((cell) => {
+      if (cell instanceof HTMLElement) {
+        tableRow.insertCell().appendChild(cell);
+        return;
+      }
+      const value = typeof cell === "string" ? { text: cell } : cell;
+      tableRow.appendChild(makeElement("td", value.text, value.className));
+    });
+  });
+
+  wrapper.appendChild(table);
+  return wrapper;
+}
+
+// Sort oldest first. Entries on the same date keep the order you added them.
+function oldestFirst() {
+  return [...entries].sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
+}
+
+// Group entries by product name, e.g. { TFSA: [...], RRSP: [...] }
+function groupByProduct() {
+  const groups = {};
+  oldestFirst().forEach((entry) => {
+    if (!groups[entry.product]) groups[entry.product] = [];
+    groups[entry.product].push(entry);
+  });
+  return groups;
+}
+
+// ---------- Performance ----------
+//
+// For each product we walk through its entries from oldest to newest:
+//   balance = previous balance (if you typed one) + amount added
+//   otherwise: balance = last balance + amount added
+//
+// Growth is the part of the change that did NOT come from your contributions.
+// That way, depositing money does not look like "beating inflation".
+
+function summariseProduct(list) {
+  const first = list[0];
+  const baseline = (first.previousBalance ?? 0) + first.amount;
+
+  let balance = baseline;
+  let added = 0;        // contributions made after the first entry
+  let lastMeasured = null; // date of the newest typed-in previous balance
+
+  list.slice(1).forEach((entry) => {
+    if (entry.previousBalance !== null) {
+      balance = entry.previousBalance;
+      lastMeasured = entry.date;
+    }
+    balance += entry.amount;
+    added += entry.amount;
+  });
+
+  const summary = { baseline, added, newest: balance, growth: null, inflation: null };
+
+  // Growth can only be measured if a later entry has a previous balance
+  // on a later date than the first entry
+  const days = lastMeasured ? daysBetween(first.date, lastMeasured) : 0;
+  // Withdrawals can bring the money invested down to zero, and we cannot divide by that
+  if (days > 0 && baseline + added > 0) {
+    summary.growth = (balance - baseline - added) / (baseline + added) * 100;
+
+    if (goals) {
+      // Shrink (or stretch) the annual inflation rate to match the time period
+      summary.inflation = (Math.pow(1 + goals.inflationRate / 100, days / 365) - 1) * 100;
+    }
+  }
+
+  return summary;
+}
+
+function percent(value) {
+  return `${value >= 0 ? "+" : ""}${value.toFixed(2)}%`;
+}
+
+function performanceRow(name, summary, className) {
+  let verdict = { text: "Needs a later previous balance" };
+
+  if (summary.growth !== null && summary.inflation === null) {
+    verdict = { text: "Save your inflation rate" };
+  } else if (summary.growth !== null) {
+    verdict = summary.growth > summary.inflation
+      ? { text: "✅ Beating inflation", className: "good" }
+      : { text: "⚠️ Not beating inflation", className: "bad" };
+  }
+
+  return {
+    className,
+    cells: [
+      name,
+      money.format(summary.baseline),
+      money.format(summary.added),
+      money.format(summary.newest),
+      summary.growth === null ? "—" : percent(summary.growth),
+      summary.inflation === null ? "—" : percent(summary.inflation),
+      verdict
+    ]
+  };
+}
+
+function showPerformance() {
+  const container = byId("performance");
+  container.replaceChildren();
+
+  if (entries.length === 0) {
+    container.appendChild(makeElement("p", "Add an entry to see your performance.", "hint"));
+    return;
+  }
+
+  const groups = groupByProduct();
+  const rows = [];
+  const total = { baseline: 0, added: 0, newest: 0, growth: null, inflation: null };
+  let measuredMoney = 0; // money invested in products we can measure
+  let totalGain = 0;
+  let inflationGain = 0; // gain needed just to keep up with inflation
+
+  Object.keys(groups).sort().forEach((name) => {
+    const summary = summariseProduct(groups[name]);
+    rows.push(performanceRow(name, summary));
+
+    total.baseline += summary.baseline;
+    total.added += summary.added;
+    total.newest += summary.newest;
+
+    if (summary.growth !== null) {
+      const invested = summary.baseline + summary.added;
+      measuredMoney += invested;
+      totalGain += invested * summary.growth / 100;
+      if (summary.inflation !== null) inflationGain += invested * summary.inflation / 100;
+    }
+  });
+
+  // The overall percentages only include products that can be measured
+  if (measuredMoney > 0) {
+    total.growth = totalGain / measuredMoney * 100;
+    if (goals) total.inflation = inflationGain / measuredMoney * 100;
+  }
+  rows.push(performanceRow("Overall portfolio", total, "total"));
+
+  container.appendChild(makeTable(
+    ["Product", "Starting balance", "Added since", "Newest balance", "Growth", "Inflation for period", "Result"],
+    rows
+  ));
+}
+
+// ---------- Opportunities ----------
+//
+// Each opportunity below is one object in the OPPORTUNITIES list:
+//   period   - "month", "quarter" or "year"
+//   priority - "High", "Medium" or "Low"
+//   when     - a function that decides if it should be shown
+//   the rest - the text on the card. Text that changes is a function.
+//
+// Every function receives "info", which is built in getOpportunityInfo().
+
+// Tax figures for each year. The app is offline, so update these by hand:
+// add the new year each December or January, then change TAX_FACTS_CHECKED.
+//   rrspDeadline is the deadline that falls IN that year, for the tax year before.
+// Sources: canada.ca (CRA) for all figures, compared with taxtips.ca.
+const TAX_FACTS_CHECKED = "2026-12-26";
+const TAX_FACTS = {
+  2026: { tfsaLimit: 7000, rrspLimit: 33810, fhsaLimit: 8000, rrspDeadline: null },
+  2027: { tfsaLimit: 7500, rrspLimit: 35390, fhsaLimit: 8000, rrspDeadline: "2027-03-01" }
+};
+
+const CRA_TOPICS = "https://www.canada.ca/en/revenue-agency/services/tax/individuals/topics/";
+const PRIORITY_ORDER = ["High", "Medium", "Low"];
+
+const OPPORTUNITIES = [
+  // ----- Month -----
+  {
+    period: "month",
+    priority: "Medium",
+    title: "Make a contribution, or automate one",
+    when: (info) => !info.hasEntryThisMonth,
+    what: "You have no contributions logged this month.",
+    why: "Money that moves on payday, before you can spend it, is easier to save regularly.",
+    how: [
+      "If you already saved this month, log it in the form above.",
+      "If not, choose an amount that still leaves room for bills and debt payments.",
+      "In your bank's app, schedule an automatic transfer for the day after payday."
+    ],
+    impact: "Regular contributions build a habit and give your money more time to grow.",
+    risks: "Keep enough in chequing to avoid overdraft fees. Paying off high-interest debt may matter more.",
+    source: { text: "Savings discipline principle, listed in SOURCES.md (The Wealthy Barber Returns)" }
+  },
+  {
+    period: "month",
+    priority: "Medium",
+    title: "Check for idle cash in chequing",
+    when: (info) => info.chequingIsLargest,
+    what: (info) => `Chequing is your largest logged balance (${money.format(info.balances.Chequing)}).`,
+    why: "Chequing accounts usually pay little or no interest, so inflation slowly reduces what that cash can buy.",
+    how: [
+      "Work out how much you need for this month's bills, plus a cushion.",
+      "Compare the interest rate on your chequing account with savings accounts.",
+      "Decide whether any extra cash should move, and log the move here."
+    ],
+    impact: "Extra interest on cash you were not using.",
+    risks: "Keep emergency money easy to reach. Promotional savings rates often end after a few months.",
+    source: { text: "Cash drag check, listed in SOURCES.md, section 5" }
+  },
+
+  // ----- Quarter -----
+  {
+    period: "quarter",
+    priority: "Medium",
+    title: "Review products that are not beating inflation",
+    when: (info) => info.behindInflation.length > 0,
+    what: (info) => `Growing no faster than inflation: ${info.behindInflation.join(", ")}.`,
+    why: "When growth is below inflation, your money buys less over time, even if the balance goes up.",
+    how: [
+      "Find the interest rate or the fee (called the MER for funds) on your statement.",
+      "Compare it with similar products.",
+      "Check for transfer fees, penalties or taxes before changing anything."
+    ],
+    impact: "Lower fees or a better rate add up every year you hold the product.",
+    risks: "A few months is a short time to judge an investment. Selling after a drop can lock in a loss.",
+    source: { text: "Fee and inflation-adjusted return checks, listed in SOURCES.md, section 5" }
+  },
+  {
+    period: "quarter",
+    priority: "Medium",
+    title: "Check when your GIC matures",
+    when: (info) => info.balances.GIC !== undefined,
+    what: "You have a GIC logged.",
+    why: "Some GICs renew automatically at maturity, and the new rate may not be the best one available.",
+    how: [
+      "Find the maturity date and renewal instructions on your GIC statement.",
+      "Set a calendar reminder two weeks before that date.",
+      "Compare current rates before you renew."
+    ],
+    impact: "You choose the next rate and term, instead of accepting an automatic renewal.",
+    risks: "Cashing a GIC early may not be allowed, or may cost you the interest.",
+    source: { text: "General GIC practice. Your own GIC agreement has the exact terms." }
+  },
+  {
+    period: "quarter",
+    priority: "Low",
+    title: "Record current balances",
+    when: (info) => info.notMeasured.length > 0,
+    what: (info) => `Growth cannot be measured yet for: ${info.notMeasured.join(", ")}.`,
+    why: "Without a later balance, the app cannot tell whether a product is beating inflation.",
+    how: [
+      "Before your next contribution, look up what the account is worth.",
+      "Add the contribution here and type that value in \"Previous balance\"."
+    ],
+    impact: "The performance table can then compare the product with inflation.",
+    risks: "Results over a short period can be misleading.",
+    source: { text: "Inflation-adjusted return tracking, listed in SOURCES.md, section 5" }
+  },
+
+  // ----- Year -----
+  {
+    period: "year",
+    priority: "High",
+    title: "RRSP deadline for last year's tax return",
+    when: (info) => info.beforeRrspDeadline,
+    what: (info) => info.facts && info.facts.rrspDeadline
+      ? `${info.facts.rrspDeadline} is the last day to make an RRSP contribution that counts for the ${info.year - 1} tax year.`
+      : `RRSP contributions made in about the first 60 days of ${info.year} can count for the ${info.year - 1} tax year. Check canada.ca for the exact date.`,
+    why: "RRSP contributions can lower your taxable income. A deduction is worth more in a year when your tax rate is higher.",
+    how: [
+      "Find your RRSP deduction limit in CRA My Account or on your latest Notice of Assessment.",
+      "Compare your tax rate now with the rate you expect in retirement.",
+      "If a contribution makes sense, make it before the deadline and keep the receipt.",
+      "If you get a refund, consider saving it instead of spending it."
+    ],
+    impact: "Tax saved is roughly your contribution multiplied by your marginal tax rate.",
+    risks: "Going over your limit can lead to a penalty tax. RRSP withdrawals are taxed as income.",
+    source: { text: "CRA: Important dates for RRSPs", link: CRA_TOPICS + "rrsps-related-plans/important-dates-rrsp-rrif-rdsp.html" }
+  },
+  {
+    period: "year",
+    priority: "High",
+    title: "Get your full employer match",
+    when: () => true,
+    what: "If your employer matches RRSP or pension contributions, check that you receive the full match.",
+    why: "A match is extra pay that you only get if you contribute.",
+    how: [
+      "Ask HR or check your benefits booklet for the matching rules.",
+      "Compare your current contribution with the amount needed for the full match.",
+      "If there is a gap, ask payroll how to change your contribution."
+    ],
+    impact: "For example, a 50% match adds $50 for every $100 you contribute.",
+    risks: "Some plans make you wait before the employer's money is fully yours. The match can also use up RRSP room.",
+    source: { text: "Employer matching principle, listed in SOURCES.md, section 5" }
+  },
+  {
+    period: "year",
+    priority: "Medium",
+    title: "Review your TFSA, FHSA and RRSP room",
+    when: () => true,
+    what: (info) => info.facts
+      ? `New room for ${info.year}: TFSA ${money.format(info.facts.tfsaLimit)}. ` +
+        `RRSP 18% of last year's earned income, up to ${money.format(info.facts.rrspLimit)}, less any pension adjustment. ` +
+        `FHSA ${money.format(info.facts.fhsaLimit)} if you are eligible and have one open.`
+      : `Look up the ${info.year} TFSA, RRSP and FHSA limits on canada.ca.`,
+    why: "Growth inside these accounts is sheltered from tax. RRSP and FHSA contributions can also be deducted from your income.",
+    how: [
+      "Sign in to CRA My Account and note your room for each account. Compare it with your own records, because CRA figures can be out of date.",
+      "If you may buy a first home, check whether you qualify for an FHSA. Room only starts once you open one.",
+      "To claim an FHSA deduction for this year, contribute by December 31. The RRSP's extra 60 days do not apply.",
+      "Decide which account fits your goal, then plan your contributions."
+    ],
+    impact: "Less tax on growth, and possibly a lower tax bill this year.",
+    risks: "Your own room may differ from these limits, and this app cannot calculate it. Contributing too much leads to a penalty tax.",
+    source: { text: "CRA: RRSP and TFSA limits by year", link: "https://www.canada.ca/en/revenue-agency/services/tax/registered-plans-administrators/pspa/mp-rrsp-dpsp-tfsa-limits-ympe.html" }
+  },
+  {
+    period: "year",
+    priority: "Medium",
+    title: "Time TFSA withdrawals before year-end",
+    when: (info) => info.month >= 10,
+    what: "If you already plan to take money out of your TFSA soon, doing it by December 31 gives you the room back sooner.",
+    why: (info) => `Room from a withdrawal comes back on January 1 of the next year. Withdraw in ${info.year} and it returns on January 1, ${info.year + 1}. Wait until January, and it returns a year later.`,
+    how: [
+      "Decide whether you really need the money in the next few months.",
+      "If so, ask your bank how long a withdrawal takes, and allow time for holidays.",
+      "Do not put the money back this year unless you have unused room."
+    ],
+    impact: "You could re-contribute the same amount up to a year earlier.",
+    risks: "Withdrawing without needing to means losing tax-free growth. Putting the money back too early can lead to a penalty tax.",
+    source: { text: "CRA: Withdrawing from a TFSA", link: CRA_TOPICS + "tax-free-savings-account/withdraw.html" }
+  }
+];
+
+// Collect everything the "when" functions need to know
+function getOpportunityInfo() {
+  const today = todayLocal();
+  const year = Number(today.slice(0, 4));
+  const month = Number(today.slice(5, 7)); // 1 = January, 12 = December
+  const facts = TAX_FACTS[year] || null;
+
+  const info = {
+    year,
+    month,
+    facts,
+    balances: {},        // newest balance of each product
+    notMeasured: [],     // products without a growth result
+    behindInflation: [], // products that are not beating inflation
+    hasEntryThisMonth: entries.some((entry) => entry.amount > 0 && entry.date.slice(0, 7) === today.slice(0, 7))
+  };
+
+  const groups = groupByProduct();
+  Object.keys(groups).sort().forEach((name) => {
+    const summary = summariseProduct(groups[name]);
+    info.balances[name] = summary.newest;
+    if (summary.growth === null) info.notMeasured.push(name);
+    if (summary.inflation !== null && summary.growth <= summary.inflation) info.behindInflation.push(name);
+  });
+
+  info.chequingIsLargest = info.balances.Chequing > 0 &&
+    info.balances.Chequing === Math.max(...Object.values(info.balances));
+
+  // If we do not know the exact date, show the reminder in January and February.
+  // "YYYY-MM-DD" text can be compared directly: earlier dates are "smaller".
+  info.beforeRrspDeadline = facts && facts.rrspDeadline
+    ? today <= facts.rrspDeadline
+    : month <= 2;
+
+  return info;
+}
+
+function makeOpportunityCard(opportunity, info) {
+  // Some texts are functions, because they include amounts or names
+  const read = (text) => (typeof text === "function" ? text(info) : text);
+
+  const card = makeElement("details", undefined, "opportunity");
+  const summary = makeElement("summary", opportunity.title);
+  summary.appendChild(makeElement("span", opportunity.priority, `priority ${opportunity.priority.toLowerCase()}`));
+  card.appendChild(summary);
+
+  function addPart(heading, content) {
+    card.appendChild(makeElement("h4", heading));
+    card.appendChild(content);
+  }
+
+  const steps = makeElement("ol");
+  opportunity.how.forEach((step) => steps.appendChild(makeElement("li", step)));
+
+  const source = makeElement("p");
+  if (opportunity.source.link) {
+    const link = makeElement("a", opportunity.source.text);
+    link.href = opportunity.source.link;
+    link.target = "_blank";
+    link.rel = "noopener";
+    source.appendChild(link);
+  } else {
+    source.textContent = opportunity.source.text;
+  }
+
+  addPart("What", makeElement("p", read(opportunity.what)));
+  addPart("Why", makeElement("p", read(opportunity.why)));
+  addPart("How", steps);
+  addPart("Impact", makeElement("p", opportunity.impact));
+  addPart("Risks and limitations", makeElement("p", opportunity.risks));
+  addPart("Source", source);
+  return card;
+}
+
+function showOpportunities() {
+  const container = byId("opportunities");
+  container.replaceChildren();
+
+  const info = getOpportunityInfo();
+
+  byId("tax-facts-note").textContent = info.facts
+    ? `Tax figures for ${info.year}, last checked on ${TAX_FACTS_CHECKED}.`
+    : `⚠️ The app has no tax figures for ${info.year} yet, so amounts are hidden. Update TAX_FACTS in app.js.`;
+
+  const periods = [
+    ["month", `This month: ${MONTH_NAMES[info.month - 1]} ${info.year}`],
+    ["quarter", `This quarter: Q${Math.ceil(info.month / 3)} ${info.year}`],
+    ["year", `This year: ${info.year}`]
+  ];
+
+  periods.forEach(([period, title]) => {
+    container.appendChild(makeElement("h3", title));
+
+    const matches = OPPORTUNITIES
+      .filter((opportunity) => opportunity.period === period && opportunity.when(info))
+      .sort((a, b) => PRIORITY_ORDER.indexOf(a.priority) - PRIORITY_ORDER.indexOf(b.priority));
+
+    if (matches.length === 0) {
+      container.appendChild(makeElement("p", "Nothing to flag from your entries.", "hint"));
+    }
+    matches.forEach((opportunity) => container.appendChild(makeOpportunityCard(opportunity, info)));
+  });
+}
+
+// ---------- Peak periods ----------
+
+// Add up contributions per period and return the biggest one.
+// getLabel turns a date into a period name, such as "Q1 2026".
+function findPeak(getLabel) {
+  const totals = {};
+  let best = null;
+
+  // Oldest first, so that in a tie the most recent period wins.
+  // Withdrawals and balance-only entries are not contributions.
+  oldestFirst().filter((entry) => entry.amount > 0).forEach((entry) => {
+    const label = getLabel(toLocalDate(entry.date));
+    totals[label] = (totals[label] || 0) + entry.amount;
+  });
+
+  Object.entries(totals).forEach(([label, total]) => {
+    if (!best || total >= best.total) best = { label, total };
+  });
+
+  return best;
+}
+
+function showPeaks() {
+  const container = byId("peaks");
+  container.replaceChildren();
+
+  const periods = [
+    ["Best month", (date) => `${MONTH_NAMES[date.getMonth()]} ${date.getFullYear()}`],
+    ["Best quarter", (date) => `Q${Math.floor(date.getMonth() / 3) + 1} ${date.getFullYear()}`],
+    ["Best year", (date) => String(date.getFullYear())]
+  ];
+
+  periods.forEach(([title, getLabel]) => {
+    const peak = findPeak(getLabel);
+    const box = makeElement("div", undefined, "peak");
+    box.appendChild(makeElement("h3", title));
+    box.appendChild(makeElement("p", peak ? peak.label : "No data yet", "big"));
+    if (peak) box.appendChild(makeElement("p", `${money.format(peak.total)} contributed`));
+    container.appendChild(box);
+  });
+}
+
+// ---------- History ----------
+
+// Remove one entry, after asking first because it cannot be undone
+function deleteEntry(entry) {
+  const question = `Delete the ${entry.product} entry of ${money.format(entry.amount)} on ${entry.date}?`;
+  if (!confirm(question)) return;
+
+  entries = entries.filter((other) => other.id !== entry.id);
+  save(ENTRIES_KEY, entries);
+  byId("entry-message").textContent = "";
+  showEverything();
+}
+
+function makeDeleteButton(entry) {
+  const button = makeElement("button", "Delete", "delete");
+  button.type = "button";
+  button.setAttribute("aria-label", `Delete ${entry.product} entry from ${entry.date}`);
+  button.addEventListener("click", () => deleteEntry(entry));
+  return button;
+}
+
+function showHistory() {
+  const container = byId("history");
+  container.replaceChildren();
+
+  if (entries.length === 0) {
+    container.appendChild(makeElement("p", "No entries yet.", "hint"));
+    return;
+  }
+
+  const rows = oldestFirst().reverse().map((entry) => ({
+    cells: [
+      entry.date,
+      entry.product,
+      entry.amount === 0 ? "Balance only" : (entry.amount >= SIGNIFICANT_AMOUNT ? "🔥 " : "") + money.format(entry.amount),
+      entry.previousBalance === null ? "—" : money.format(entry.previousBalance),
+      makeDeleteButton(entry)
+    ]
+  }));
+
+  container.appendChild(makeTable(["Date", "Product", "Amount added", "Previous balance", "Action"], rows));
+}
+
+function showEverything() {
+  showOpportunities();
+  showPerformance();
+  showPeaks();
+  showHistory();
+}
+
+// ---------- Retirement goals form ----------
+
+// Make sure the retirement age is after the current age
+function checkAges() {
+  const current = Number(byId("current-age").value);
+  const retirement = Number(byId("retirement-age").value);
+  byId("retirement-age").setCustomValidity(
+    retirement > current ? "" : "Retirement age must be higher than your current age."
+  );
+}
+
+byId("current-age").addEventListener("input", checkAges);
+byId("retirement-age").addEventListener("input", checkAges);
+
+byId("goal-form").addEventListener("submit", (event) => {
+  event.preventDefault(); // stop the page from reloading
+
+  goals = {
+    currentAge: Number(byId("current-age").value),
+    retirementAge: Number(byId("retirement-age").value),
+    targetAmount: Number(byId("target-amount").value),
+    inflationRate: Number(byId("inflation-rate").value)
+  };
+  save(GOALS_KEY, goals);
+
+  byId("goal-message").textContent = "Goals saved.";
+  showOpportunities(); // the inflation rate may have changed
+  showPerformance();
+});
+
+// ---------- Contribution form ----------
+
+// Show the custom label box only when "Other" is selected
+byId("entry-product").addEventListener("change", () => {
+  const isCustom = byId("entry-product").value === "custom";
+  byId("custom-label").hidden = !isCustom;
+  byId("custom-product").required = isCustom;
+});
+
+// "rrsp", "RRSP" and "Rrsp" should all count as the same product
+function matchExistingName(name) {
+  const options = [...byId("entry-product").options].map((option) => option.value);
+  const known = options.concat(entries.map((entry) => entry.product));
+  return known.find((other) => other !== "custom" && other.toLowerCase() === name.toLowerCase()) || name;
+}
+
+byId("entry-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+
+  let product = byId("entry-product").value;
+  if (product === "custom") {
+    product = byId("custom-product").value.trim();
+    if (!product) {
+      byId("entry-message").textContent = "Please type a custom label.";
+      return;
+    }
+    product = matchExistingName(product);
+  }
+
+  const balanceText = byId("entry-balance").value;
+
+  entries.push({
+    id: Date.now(),
+    date: byId("entry-date").value,
+    product: product,
+    amount: Number(byId("entry-amount").value),
+    previousBalance: balanceText === "" ? null : Number(balanceText)
+  });
+  save(ENTRIES_KEY, entries);
+
+  // Clear the amounts but keep the date and product for the next entry
+  byId("entry-amount").value = "";
+  byId("entry-balance").value = "";
+  byId("entry-message").textContent = "Entry added.";
+  showEverything();
+});
+
+// ---------- Import: small helpers ----------
+//
+// How an import works (see specs/001/spec.md):
+//   1. A file or pasted text is turned into "found" rows:
+//      { date, text, amount, sign, balance, product, isBalance, isSummary }
+//      sign is 1 (money in), -1 (money out) or 0 (not sure yet)
+//      balance is what the account was worth AFTER the transaction
+//      isSummary marks a closing balance, or an account in a list
+//   2. prepareRows() turns those into rows that look like entries.
+//   3. You check them in a table, and only then are they saved.
+
+const PRODUCT_WORDS = [
+  ["TFSA", /\btfsa\b|tax[- ]free savings/i],
+  ["RRSP", /\brr?sp\b|retirement savings plan/i],
+  ["FHSA", /\bfhsa\b|first home savings/i],
+  ["GIC", /\bgics?\b|guaranteed investment/i],
+  ["Chequing", /\bchequing\b|\bchecking\b/i],
+  ["Savings", /\bsavings\b/i]
+];
+
+const MONEY_IN = /\b(deposit|contribution|payroll|salary|received|transfer (in|from)|e-?transfer from|credit|refund)\b/i;
+const MONEY_OUT = /\b(withdrawal|purchase|payment|paid|debit|bill|sent|transfer (out|to)|e-?transfer to|cheque|atm)\b/i;
+const GROWTH_WORDS = /\b(interest|dividends?|distribution|fees?|service charge)\b/i;
+const TRADE_WORDS = /^\W*(buy|sell)\b|\b(bought|sold)\b/i;
+const OPENING_WORDS = /\b(opening|previous|starting|beginning|brought forward|balance forward)\b/i;
+const BALANCE_WORDS = /\b(balance|(total|market|account|portfolio) value|closing|ending)\b/i;
+const IGNORED_WORDS = /\b(total (deposits|withdrawals|credits|debits|fees|assets)|subtotal|limit|minimum|average|year[- ]to[- ]date|net worth|book (value|cost)|contribution room)\b/i;
+
+// Find the product named in some text. Returns "" if there is none.
+function guessProduct(text) {
+  const found = PRODUCT_WORDS.find(([, pattern]) => pattern.test(text));
+  return found ? found[0] : "";
+}
+
+// Avoid results such as 0.30000000000000004
+function roundCents(value) {
+  return Math.round(value * 100) / 100;
+}
+
+// ---------- Import: dates and amounts ----------
+
+const MONTH = "(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)";
+const YEAR = "((?:19|20)\\d{2})";
+
+// The four ways a date can be written
+const DATE_PATTERN = new RegExp([
+  `\\b${YEAR}[-/.](\\d{1,2})[-/.](\\d{1,2})\\b`,                                          // 2026-12-01
+  `\\b${MONTH}\\.?\\s*(\\d{1,2})(?!\\d|[.,]\\d)(?:,?\\s+${YEAR}(?!\\d|[.,]\\d))?`,        // Dec 1, 2026 or Dec 1
+  `(?<![\\d.,])(\\d{1,2})[ -]?${MONTH}\\b\\.?(?:[ ,-]+${YEAR}(?!\\d|[.,]\\d))?`,          // 1 Dec 2026 or 01 Dec
+  `\\b(\\d{1,2})[-/](\\d{1,2})[-/]${YEAR}\\b`                                             // 12/01/2026
+].join("|"), "gi");
+
+// Build "YYYY-MM-DD", or return null if there is no such day
+function makeDate(year, month, day) {
+  const date = new Date(year, month - 1, day);
+  if (date.getMonth() !== month - 1 || date.getDate() !== day) return null;
+  return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+// Take the dates out of a line. Returns the dates and the rest of the text.
+//   dayFirst   - true if 03/04/2026 means 3 April
+//   latestDate - used to work out the year when a date has none
+function takeDates(line, dayFirst, latestDate) {
+  const dates = [];
+  const rest = line.replace(DATE_PATTERN, (match, y1, m1, d1, name2, d2, y2, d3, name3, y3, a4, b4, y4) => {
+    let year = Number(y1 || y2 || y3 || y4);
+    let month = Number(m1 || (dayFirst ? b4 : a4));
+    const day = Number(d1 || d2 || d3 || (dayFirst ? a4 : b4));
+    const name = name2 || name3;
+    if (name) month = MONTH_NAMES.findIndex((full) => full.slice(0, 3).toLowerCase() === name.slice(0, 3).toLowerCase()) + 1;
+
+    const hasYear = Boolean(year);
+    if (!hasYear) {
+      // "Dec 20" on a statement that ends in January belongs to the year before
+      year = Number(latestDate.slice(0, 4));
+      const guess = makeDate(year, month, day);
+      if (guess === null || guess > latestDate) year -= 1;
+    }
+
+    const date = makeDate(year, month, day);
+    if (date === null) return match;
+    dates.push({ date, hasYear });
+    return " ";
+  });
+  return { dates, rest };
+}
+
+// Look through all the text once, to learn how its dates work
+function learnDates(text) {
+  const numeric = [...text.matchAll(new RegExp(`\\b(\\d{1,2})[-/](\\d{1,2})[-/]${YEAR}\\b`, "g"))];
+  const dayFirst = numeric.some((match) => Number(match[1]) > 12);
+  const monthFirst = numeric.some((match) => Number(match[2]) > 12);
+
+  const today = todayLocal();
+  const known = takeDates(text, dayFirst, today).dates
+    .filter((found) => found.hasYear && found.date <= today)
+    .map((found) => found.date)
+    .sort();
+
+  return {
+    dayFirst,
+    unclear: numeric.length > 0 && !dayFirst && !monthFirst,
+    latestDate: known.length > 0 ? known[known.length - 1] : today
+  };
+}
+
+// Finds 1,234.56  -$45.10  ($45.10)  45.10-  $500  but not 4.50% or 100.0000
+const AMOUNT_PATTERN = /(?<![\d.,])([-+−]?\(?[-+−]?)(?:\$\s?([-−]?)(\d{1,3}(?:,\d{3})+|\d+)(\.\d{2})?|(\d{1,3}(?:,\d{3})+|\d+)(\.\d{2}))(?!\.?\d|,\d|\s?%)(\)|-(?!\w)|\s?(?:CR|DR|OD)\b)?/g;
+
+// Take the amounts out of some text. sign is 0 when no sign is written.
+function takeAmounts(text) {
+  const amounts = [];
+  const rest = text.replace(AMOUNT_PATTERN, (match, before, inner, a, aCents, b, bCents, after = "") => {
+    const value = Number((a || b).replaceAll(",", "") + (aCents || bCents || ""));
+    const marks = before + (inner || "") + after;
+    let sign = 0;
+    if (/[-−(]|DR|OD/.test(marks)) sign = -1;
+    else if (/\+|CR/.test(marks)) sign = 1;
+    amounts.push({ value, sign });
+    return " ";
+  });
+  return { amounts, rest };
+}
+
+// An amount with its sign, for balances. No sign means positive.
+function signedValue(amount) {
+  return amount.sign === -1 ? -amount.value : amount.value;
+}
+
+// ---------- Import: tables (CSV files and Excel cells) ----------
+
+// Split CSV text into rows of cells. Cells in "quotes" may contain the separator.
+function splitTable(text, separator) {
+  const rows = [[]];
+  let cell = "";
+  let quoted = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const letter = text[i];
+    if (quoted) {
+      if (letter === '"' && text[i + 1] === '"') { cell += '"'; i++; }
+      else if (letter === '"') quoted = false;
+      else cell += letter;
+    } else if (letter === '"') {
+      quoted = true;
+    } else if (letter === separator || letter === "\n") {
+      rows[rows.length - 1].push(cell.trim());
+      cell = "";
+      if (letter === "\n") rows.push([]);
+    } else {
+      cell += letter;
+    }
+  }
+  rows[rows.length - 1].push(cell.trim());
+  return rows.filter((row) => row.some((value) => value !== ""));
+}
+
+// Read a cell that should be an amount, such as "1,234.5", "-20" or "$5.00"
+function cellAmount(text) {
+  const clean = (text || "").replace(/[$,\s]/g, "").replace("−", "-");
+  if (!/^[-+]?\(?-?\d*\.?\d+\)?-?$/.test(clean)) return null;
+  const value = Number(clean.replace(/[-+()]/g, ""));
+  return { value, sign: /[-(]/.test(clean) ? -1 : clean.startsWith("+") ? 1 : 0 };
+}
+
+// Work out which column holds what. Returns null if there are no headings.
+function findColumns(row) {
+  const find = (pattern, not) => row.findIndex((cell) => pattern.test(cell) && !(not && not.test(cell)));
+  const columns = {
+    date: find(/date/i),
+    balance: find(/balance|(market|total|account) value/i, /date/i),
+    moneyOut: find(/debit|withdraw|money out|funds out|paid out/i),
+    moneyIn: find(/credit|deposit|money in|funds in|paid in/i),
+    amount: find(/amount|^cad/i),
+    account: find(/account type/i)
+  };
+  const hasMoney = [columns.balance, columns.moneyOut, columns.moneyIn, columns.amount].some((index) => index !== -1);
+  return columns.date !== -1 && hasMoney ? columns : null;
+}
+
+// Without headings, Canadian banks usually use one of these orders:
+//   date, description, amount
+//   date, description, money out, money in, (balance)
+function guessColumns(row, how) {
+  const date = row.findIndex((cell) => takeDates(cell, how.dayFirst, how.latestDate).dates.length > 0);
+  if (date === -1) return null;
+  let start = row.length;
+  while (start > date + 1 && (row[start - 1] === "" || cellAmount(row[start - 1]))) start--;
+  const count = row.length - start;
+  if (count === 0) return null;
+  if (count === 1) return { date, amount: start, moneyOut: -1, moneyIn: -1, balance: -1 };
+  return { date, amount: -1, moneyOut: start, moneyIn: start + 1, balance: count > 2 ? start + 2 : -1 };
+}
+
+function readTable(text, separator) {
+  const how = learnDates(text);
+  const rows = splitTable(text, separator);
+  const headingAt = rows.findIndex((row) => findColumns(row));
+  let columns = headingAt === -1 ? null : findColumns(rows[headingAt]);
+  const found = [];
+
+  rows.slice(headingAt + 1).forEach((row) => {
+    if (!columns) columns = guessColumns(row, how);
+    if (!columns) return;
+
+    const date = takeDates(row[columns.date] || "", how.dayFirst, how.latestDate).dates[0];
+    if (!date) return;
+
+    const moneyOut = cellAmount(row[columns.moneyOut]);
+    const moneyIn = cellAmount(row[columns.moneyIn]);
+    let amount = cellAmount(row[columns.amount]);
+    if (moneyOut && moneyOut.value > 0) amount = { value: moneyOut.value, sign: -1 };
+    else if (moneyIn && moneyIn.value > 0) amount = { value: moneyIn.value, sign: 1 };
+    const balance = cellAmount(row[columns.balance]);
+    if (!amount && !balance) return;
+
+    // The description is every cell that is not a date or an amount
+    const used = Object.values(columns);
+    found.push({
+      date: date.date,
+      text: row.filter((cell, index) => cell && !used.includes(index)).join(" "),
+      amount: amount ? amount.value : 0,
+      sign: amount ? amount.sign : 0,
+      balance: balance ? signedValue(balance) : null,
+      product: guessProduct(row[columns.account] || ""),
+      isBalance: !amount || amount.value === 0
+    });
+  });
+
+  return { found, opening: null, product: "", unclearDates: how.unclear };
+}
+
+// ---------- Import: lines of text (PDF files and screenshots) ----------
+
+function readLines(text) {
+  const how = learnDates(text);
+  const found = [];
+  const products = new Set(); // products named outside the transactions
+  let opening = null;
+  let currentDate = null; // many statements print the date once for several rows
+  let waiting = [];       // lines without an amount, which may describe the next one
+  let last = null;        // the row just read, if its balance may be on the next line
+
+  text.split("\n").map((line) => line.trim()).filter(Boolean).forEach((line) => {
+    const { dates, rest } = takeDates(line, how.dayFirst, how.latestDate);
+    const { amounts, rest: words } = takeAmounts(rest);
+    const ownLabel = /[a-z]/i.test(words) ? words.replace(/\s+/g, " ").trim() : "";
+
+    // Two dates and no amount is a statement period, not a transaction
+    if (dates.length === 1 || (dates.length > 1 && amounts.length > 0)) currentDate = dates[0].date;
+
+    if (amounts.length === 0) {
+      if (ownLabel) {
+        waiting = [...waiting, ownLabel].slice(-3);
+        if (guessProduct(ownLabel)) products.add(guessProduct(ownLabel));
+        last = null;
+      }
+      return;
+    }
+
+    const newest = amounts[amounts.length - 1];
+    if (!ownLabel && dates.length === 0 && last) {
+      last.balance = signedValue(newest);
+      last = null;
+      return;
+    }
+
+    const label = ownLabel || waiting.join(" ");
+    waiting = [];
+    last = null;
+    if (!label || IGNORED_WORDS.test(label)) return;
+
+    const product = guessProduct(label);
+    const isMovement = MONEY_IN.test(label) || MONEY_OUT.test(label);
+
+    if (OPENING_WORDS.test(label) && !isMovement) {
+      if (opening === null) opening = signedValue(newest);
+    } else if (BALANCE_WORDS.test(label) || (product && dates.length === 0 && !isMovement && !GROWTH_WORDS.test(label))) {
+      // "Closing balance $900.00", or an account in a list: "TFSA $12,000.00"
+      if (product) products.add(product);
+      found.push({
+        date: dates.length > 0 ? dates[0].date : how.latestDate,
+        text: label, amount: 0, sign: 0, balance: signedValue(newest), product, isBalance: true, isSummary: true
+      });
+    } else if (currentDate) {
+      const hasBalance = amounts.length > 1;
+      const amount = hasBalance ? amounts[amounts.length - 2] : newest;
+      const row = {
+        date: currentDate, text: label, amount: amount.value, sign: amount.sign,
+        balance: hasBalance ? signedValue(newest) : null, product: "", isBalance: false
+      };
+      found.push(row);
+      if (!hasBalance) last = row;
+    }
+  });
+
+  return {
+    found: removeExtraBalances(found),
+    opening,
+    product: products.size === 1 ? [...products][0] : "",
+    unclearDates: how.unclear
+  };
+}
+
+// Statements often repeat the same balance. Keep one per product,
+// and none if the transactions already show their own balances.
+function removeExtraBalances(found) {
+  const moves = found.filter((row) => !row.isBalance);
+  const balances = found.filter((row) => row.isBalance);
+  const hasNamed = balances.some((row) => row.product);
+  const kept = [];
+
+  // Prefer a closing balance over any other kind
+  const isClosing = (row) => /closing|ending/i.test(row.text);
+  balances.sort((a, b) => isClosing(b) - isClosing(a)).forEach((row) => {
+    if (moves.some((move) => move.balance !== null)) return;
+    if (hasNamed && !row.product && moves.length === 0) return; // a total of several accounts
+    if (!kept.some((other) => other.product === row.product)) kept.push(row);
+  });
+  return [...moves, ...kept];
+}
+
+// ---------- Import: from "found" rows to entries ----------
+
+function prepareRows(result) {
+  // Closing balances and account lists go last, after the transactions
+  const moves = result.found.filter((row) => !row.isSummary);
+  const summaries = result.found.filter((row) => row.isSummary);
+
+  // Put the oldest first. Many banks list the newest first.
+  if (moves.length > 1 && moves[0].date > moves[moves.length - 1].date) moves.reverse();
+  moves.sort((a, b) => a.date.localeCompare(b.date)); // keeps the order within a day
+
+  // If some amounts have a minus sign, the ones without it are money in
+  const usesMinus = moves.some((row) => row.sign === -1);
+  let lastBalance = result.opening;
+
+  return [...moves, ...summaries].map((row, index) => {
+    const notes = [];
+    let include = true;
+    let sign = row.sign;
+    let amount = 0;
+    let previousBalance = row.balance;
+
+    if (!row.isBalance) {
+      // The change in the balance is the best proof of the direction
+      const change = row.balance !== null && lastBalance !== null ? roundCents(row.balance - lastBalance) : null;
+      if (change !== null && Math.abs(change) === row.amount) sign = Math.sign(change);
+      else if (sign === 0 && usesMinus) sign = 1;
+      else if (sign === 0 && MONEY_IN.test(row.text) !== MONEY_OUT.test(row.text)) sign = MONEY_IN.test(row.text) ? 1 : -1;
+
+      if (GROWTH_WORDS.test(row.text)) {
+        // Interest is growth, so save only the new balance
+        notes.push("Interest, dividend or fee: counted as growth.");
+        if (row.balance === null) {
+          include = false;
+          notes.push("No balance shown, so there is nothing to save.");
+        }
+      } else {
+        amount = sign === -1 ? -row.amount : row.amount;
+        if (row.balance !== null) previousBalance = roundCents(row.balance - amount);
+        else if (index === 0) previousBalance = result.opening;
+
+        if (sign === 0) {
+          include = false;
+          notes.push("Money in or out? Add a minus sign for money out, then tick it.");
+        }
+        if (TRADE_WORDS.test(row.text)) {
+          include = false;
+          notes.push("Looks like a trade inside the account, not a contribution.");
+        }
+      }
+      if (row.balance !== null) lastBalance = row.balance;
+      else if (lastBalance !== null && sign !== 0) lastBalance = roundCents(lastBalance + sign * row.amount);
+    }
+
+    if (/\bUSD\b|US\$/.test(row.text)) {
+      include = false;
+      notes.push("Looks like US dollars. Convert it to CAD first.");
+    }
+
+    return { include, date: row.date, product: row.product || result.product, amount, previousBalance, text: row.text, notes };
+  });
+}
+
+function isAlreadySaved(row) {
+  return entries.some((entry) =>
+    entry.date === row.date && entry.amount === row.amount &&
+    entry.product.toLowerCase() === row.product.toLowerCase() &&
+    (row.amount !== 0 || entry.previousBalance === row.previousBalance));
+}
+
+// ---------- Import: reading PDF files ----------
+//
+// A PDF is a list of numbered "objects". Pages point to their drawing
+// instructions, such as "move to x, y" and "show this text". We follow the
+// instructions, remember where each piece of text lands, and then join the
+// pieces that sit on the same line.
+
+// One character per byte, so positions in the text match positions in the file
+function bytesToText(bytes) {
+  let text = "";
+  for (let i = 0; i < bytes.length; i += 8192) {
+    text += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  }
+  return text;
+}
+
+// Unzip data. The browser has this built in.
+async function unzip(bytes) {
+  const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate")).getReader();
+  let text = "";
+  try {
+    for (let part = await reader.read(); !part.done; part = await reader.read()) text += bytesToText(part.value);
+  } catch (error) {
+    // Some PDFs have extra bytes at the end. Keep what was read.
+  }
+  return text;
+}
+
+async function readPdf(bytes) {
+  const file = bytesToText(bytes);
+  if (/\/Encrypt\b/.test(file)) throw new Error("This PDF is protected.");
+  const objects = await findPdfObjects(file, bytes);
+  const fonts = {}; // fonts already read, by object number
+
+  // Get the value written after a /Key. Follows references such as "12 0 R".
+  function valueOf(source, key) {
+    const match = new RegExp(`/${key}(?![A-Za-z0-9])\\s*`).exec(source || "");
+    if (!match) return "";
+    const rest = source.slice(match.index + match[0].length);
+    const reference = /^(\d+)\s+\d+\s+R\b/.exec(rest);
+    if (reference) return objects[reference[1]] ? objects[reference[1]].info : "";
+    const [open, close] = rest.startsWith("<<") ? ["<<", ">>"] : ["[", "]"];
+    if (!rest.startsWith(open)) return (/^\/?[^\s/<>[\]()]+/.exec(rest) || [""])[0];
+
+    let depth = 0;
+    for (let i = 0; i < rest.length; i++) {
+      if (rest.startsWith(open, i)) { depth++; i += open.length - 1; }
+      else if (rest.startsWith(close, i)) {
+        depth--;
+        i += close.length - 1;
+        if (depth === 0) return rest.slice(0, i + 1);
+      }
+    }
+    return rest;
+  }
+
+  const numbersIn = (text) => [...text.matchAll(/(\d+)\s+\d+\s+R\b/g)].map((match) => match[1]);
+
+  // The object number after a /Key, or null
+  function referenceOf(source, key) {
+    const match = new RegExp(`/${key}\\s+(\\d+)\\s+\\d+\\s+R\\b`).exec(source);
+    return match ? match[1] : null;
+  }
+
+  // A font tells us which letter each code stands for, and how wide it is
+  async function readFont(number) {
+    if (fonts[number]) return fonts[number];
+    const info = objects[number] ? objects[number].info : "";
+    const font = { twoBytes: /\/Subtype\s*\/Type0/.test(info), letters: null, widths: {}, usualWidth: 500 };
+    fonts[number] = font;
+
+    const map = objects[referenceOf(info, "ToUnicode")];
+    if (map) font.letters = readLetterMap(await map.read());
+
+    if (font.twoBytes) {
+      const child = valueOf(info, "DescendantFonts");
+      const childNumber = numbersIn(child)[0];
+      const childInfo = childNumber ? objects[childNumber].info : child;
+      font.usualWidth = Number(valueOf(childInfo, "DW")) || 1000;
+      // Written as "first [w w w]" or "first last w"
+      for (const match of valueOf(childInfo, "W").slice(1).matchAll(/(\d+)\s*\[([^\]]*)\]|(\d+)\s+(\d+)\s+([\d.]+)/g)) {
+        if (match[1]) match[2].trim().split(/\s+/).forEach((width, i) => { font.widths[Number(match[1]) + i] = Number(width); });
+        else for (let code = Number(match[3]); code <= Number(match[4]); code++) font.widths[code] = Number(match[5]);
+      }
+    } else {
+      const first = Number(valueOf(info, "FirstChar")) || 0;
+      (valueOf(info, "Widths").match(/[\d.]+/g) || []).forEach((width, i) => { font.widths[first + i] = Number(width); });
+    }
+    return font;
+  }
+
+  // Follow drawing instructions and collect pieces of text with their position
+  async function collectText(content, resources, startMatrix, pieces, depth) {
+    const fontList = valueOf(resources, "Font");
+    const saved = [];
+    let page = startMatrix;            // position of the page
+    let line = [1, 0, 0, 1, 0, 0];     // start of the current line
+    let cursor = line;                 // where the next letter goes
+    let font = null;
+    let size = 1, leading = 0, letterGap = 0, wordGap = 0, stretch = 1;
+    let values = [];                   // values waiting for their instruction
+
+    const moveLine = (x, y) => { line = combine([1, 0, 0, 1, x, y], line); cursor = line; };
+
+    function show(codes) {
+      if (!font) return;
+      const step = font.twoBytes ? 2 : 1;
+      let text = "", width = 0;
+      for (let i = 0; i + step <= codes.length; i += step) {
+        const code = step === 2 ? codes.charCodeAt(i) * 256 + codes.charCodeAt(i + 1) : codes.charCodeAt(i);
+        if (font.letters && font.letters[code] !== undefined) text += font.letters[code];
+        else if (step === 1) text += new TextDecoder("windows-1252").decode(new Uint8Array([code]));
+        width += (font.widths[code] ?? font.usualWidth) / 1000 * size + letterGap + (step === 1 && code === 32 ? wordGap : 0);
+      }
+      const start = combine(cursor, page);
+      cursor = combine([1, 0, 0, 1, width * stretch, 0], cursor);
+      const end = combine(cursor, page);
+      pieces.push({ x: start[4], y: start[5], endX: end[4], size: Math.hypot(start[0], start[1]) * size, text });
+    }
+
+    const tokens = content.match(/\((?:\\[\s\S]|[^\\()]|\((?:\\[\s\S]|[^\\()])*\))*\)|<<|>>|<[0-9A-Fa-f\s]*>|\[|\]|\/[^\s/[\]()<>]*|[-+]?\d*\.?\d+|[A-Za-z'"][A-Za-z0-9*'"]*/g) || [];
+    for (const token of tokens) {
+      if (/^[-+.\d]/.test(token)) { values.push(Number(token)); continue; }
+      if (token[0] === "/" ) { values.push(token.slice(1)); continue; }
+      if (token[0] === "(" || (token[0] === "<" && token !== "<<")) { values.push({ codes: readPdfString(token) }); continue; }
+      if (/^[[\]<>]/.test(token)) continue;
+
+      if (token === "q") saved.push([page, font, size, leading, letterGap, wordGap, stretch]);
+      else if (token === "Q" && saved.length > 0) [page, font, size, leading, letterGap, wordGap, stretch] = saved.pop();
+      else if (token === "cm") page = combine(values.slice(-6), page);
+      else if (token === "BT") line = cursor = [1, 0, 0, 1, 0, 0];
+      else if (token === "Tf") {
+        const number = referenceOf(fontList, values[0]);
+        font = number ? await readFont(number) : null;
+        size = values[1];
+      }
+      else if (token === "Tm") line = cursor = values.slice(-6);
+      else if (token === "Td") moveLine(values[0], values[1]);
+      else if (token === "TD") { leading = -values[1]; moveLine(values[0], values[1]); }
+      else if (token === "T*") moveLine(0, -leading);
+      else if (token === "TL") leading = values[0];
+      else if (token === "Tc") letterGap = values[0];
+      else if (token === "Tw") wordGap = values[0];
+      else if (token === "Tz") stretch = values[0] / 100;
+      else if (token === "Tj" || token === "TJ" || token === "'" || token === '"') {
+        if (token === '"') { wordGap = values[0]; letterGap = values[1]; values = values.slice(2); }
+        if (token === "'" || token === '"') moveLine(0, -leading);
+        values.forEach((value) => {
+          if (typeof value === "number") cursor = combine([1, 0, 0, 1, -value / 1000 * size * stretch, 0], cursor);
+          else if (value.codes !== undefined) show(value.codes);
+        });
+      }
+      else if (token === "Do" && depth < 5) {
+        // A drawing inside the drawing
+        const inner = objects[referenceOf(valueOf(resources, "XObject"), values[0])];
+        if (inner && /\/Subtype\s*\/Form/.test(inner.info)) {
+          const matrix = (valueOf(inner.info, "Matrix").match(/[-\d.]+/g) || [1, 0, 0, 1, 0, 0]).map(Number);
+          await collectText(await inner.read(), valueOf(inner.info, "Resources") || resources, combine(matrix, page), pieces, depth + 1);
+        }
+      }
+      values = [];
+    }
+  }
+
+  // Walk through the page tree, so that pages come out in reading order
+  const lines = [];
+  async function readPages(number, parentResources, depth) {
+    const info = objects[number] ? objects[number].info : "";
+    const resources = valueOf(info, "Resources") || parentResources;
+    if (/\/Type\s*\/Pages\b/.test(info) && depth < 20) {
+      for (const child of numbersIn(valueOf(info, "Kids"))) await readPages(child, resources, depth + 1);
+      return;
+    }
+    const direct = referenceOf(info, "Contents");
+    // Contents is one drawing, or a list of drawings
+    const parts = direct && objects[direct] && objects[direct].read ? [direct] : numbersIn(valueOf(info, "Contents"));
+    let content = "";
+    for (const part of parts) if (objects[part] && objects[part].read) content += await objects[part].read() + "\n";
+    const pieces = [];
+    await collectText(content, resources, [1, 0, 0, 1, 0, 0], pieces, 0);
+    lines.push(...joinPieces(pieces));
+  }
+
+  const catalog = Object.values(objects).filter((object) => /\/Type\s*\/Catalog\b/.test(object.info)).pop();
+  const root = catalog && referenceOf(catalog.info, "Pages");
+  if (root) await readPages(root, "", 0);
+  return lines.join("\n");
+}
+
+// Combine two positions (each one is a PDF "matrix" of six numbers)
+function combine(a, b) {
+  return [
+    a[0] * b[0] + a[1] * b[2], a[0] * b[1] + a[1] * b[3],
+    a[2] * b[0] + a[3] * b[2], a[2] * b[1] + a[3] * b[3],
+    a[4] * b[0] + a[5] * b[2] + b[4], a[4] * b[1] + a[5] * b[3] + b[5]
+  ];
+}
+
+// Find every object: { info: its description, read(): its unzipped content }
+async function findPdfObjects(file, bytes) {
+  const objects = {};
+  const finder = /(\d+)\s+\d+\s+obj\b/g;
+
+  for (let match = finder.exec(file); match; match = finder.exec(file)) {
+    const start = finder.lastIndex;
+    let end = file.indexOf("endobj", start);
+    if (end === -1) end = file.length;
+    const streamAt = file.indexOf("stream", start);
+    if (streamAt === -1 || streamAt > end) {
+      objects[match[1]] = { info: file.slice(start, end) };
+      finder.lastIndex = end;
+      continue;
+    }
+
+    const info = file.slice(start, streamAt);
+    let dataStart = streamAt + "stream".length;
+    if (file[dataStart] === "\r") dataStart++;
+    if (file[dataStart] === "\n") dataStart++;
+    const length = /\/Length\s+(\d+)(?!\s+\d+\s+R)\b/.exec(info);
+    let dataEnd = length ? dataStart + Number(length[1]) : -1;
+    if (dataEnd === -1 || !file.slice(dataEnd, dataEnd + 12).includes("endstream")) dataEnd = file.indexOf("endstream", dataStart);
+    if (dataEnd === -1) dataEnd = file.length;
+
+    objects[match[1]] = {
+      info,
+      read: async () => {
+        if (/\/FlateDecode/.test(info)) return unzip(bytes.subarray(dataStart, dataEnd));
+        return /\/Filter/.test(info) ? "" : file.slice(dataStart, dataEnd);
+      }
+    };
+    finder.lastIndex = dataEnd;
+  }
+
+  // Newer PDFs pack many small objects inside one zipped object
+  for (const pack of Object.values(objects).filter((object) => /\/Type\s*\/ObjStm\b/.test(object.info))) {
+    const content = await pack.read();
+    const first = Number((/\/First\s+(\d+)/.exec(pack.info) || [])[1]);
+    const index = (content.slice(0, first).match(/\d+/g) || []).map(Number); // number, position, number, position...
+    for (let i = 0; i < index.length; i += 2) {
+      const next = index[i + 3] === undefined ? content.length : first + index[i + 3];
+      if (!objects[index[i]]) objects[index[i]] = { info: content.slice(first + index[i + 1], next) };
+    }
+  }
+  return objects;
+}
+
+// Read a "ToUnicode" map: which code stands for which letter
+function readLetterMap(text) {
+  const letters = {};
+  const decode = (hex) => (hex.match(/.{4}/g) || []).map((part) => String.fromCharCode(parseInt(part, 16))).join("");
+
+  for (const block of text.matchAll(/beginbfchar([\s\S]*?)endbfchar/g)) {
+    for (const [, code, letter] of block[1].matchAll(/<([^>]+)>\s*<([^>]*)>/g)) letters[parseInt(code, 16)] = decode(letter);
+  }
+  for (const block of text.matchAll(/beginbfrange([\s\S]*?)endbfrange/g)) {
+    for (const [, from, to, start, list] of block[1].matchAll(/<([^>]+)>\s*<([^>]+)>\s*(?:<([^>]*)>|\[([^\]]*)\])/g)) {
+      const first = parseInt(from, 16);
+      const listed = list === undefined ? null : [...list.matchAll(/<([^>]*)>/g)].map((match) => decode(match[1]));
+      for (let code = first; code <= Math.min(parseInt(to, 16), first + 65535); code++) {
+        const step = code - first;
+        letters[code] = listed ? listed[step] || "" : decode(start.slice(0, -4)) + String.fromCharCode(parseInt(start.slice(-4), 16) + step);
+      }
+    }
+  }
+  return letters;
+}
+
+// Text is written as (letters) or <hexadecimal codes>
+function readPdfString(token) {
+  if (token[0] === "<") {
+    const hex = token.replace(/[^0-9A-Fa-f]/g, "");
+    return (hex.match(/.{1,2}/g) || []).map((part) => String.fromCharCode(parseInt(part.padEnd(2, "0"), 16))).join("");
+  }
+  const special = { n: "\n", r: "\r", t: "\t", b: "\b", f: "\f" };
+  return token.slice(1, -1).replace(/\\([0-7]{1,3}|\r?\n|[\s\S])/g, (match, code) => {
+    if (/^[0-7]/.test(code)) return String.fromCharCode(parseInt(code, 8) & 255);
+    if (/^\r?\n$/.test(code)) return "";
+    return special[code] || code;
+  });
+}
+
+// Join pieces at the same height into lines, from top to bottom
+function joinPieces(pieces) {
+  const rows = [];
+  pieces.filter((piece) => piece.text.trim()).sort((a, b) => b.y - a.y).forEach((piece) => {
+    const row = rows[rows.length - 1];
+    if (row && row[0].y - piece.y < piece.size * 0.4) row.push(piece);
+    else rows.push([piece]);
+  });
+
+  return rows.map((row) => {
+    row.sort((a, b) => a.x - b.x);
+    return row.reduce((text, piece, i) => {
+      const gap = i > 0 && piece.x - row[i - 1].endX > piece.size * 0.15;
+      return text + (gap ? " " : "") + piece.text;
+    }, "");
+  });
+}
+
+// ---------- Import: form and review table ----------
+
+const PASTE_HELP = "Open it in Preview, select and copy the text, and paste it in the box below.";
+let reviewRows = []; // the rows being checked, with their input fields
+
+function readText(text, fileName) {
+  const clean = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").replace(/\u00A0/g, " ");
+  const lines = clean.split("\n").filter((line) => line.trim());
+  const tabs = lines.filter((line) => line.includes("\t")).length;
+
+  let result = { found: [] };
+  if (/\.csv$/i.test(fileName)) {
+    const separator = [",", ";", "\t"].find((mark) => lines.length > 0 && lines[lines.length - 1].includes(mark)) || ",";
+    result = readTable(clean, separator);
+  } else if (tabs >= lines.length / 2) {
+    result = readTable(clean, "\t");
+  }
+  if (result.found.length === 0) result = readLines(clean);
+  if (!result.product) result.product = guessProduct(fileName.replace(/[_.]/g, " "));
+  showReview(result);
+}
+
+function makeInput(type, value, label) {
+  const input = makeElement("input");
+  input.type = type;
+  if (type === "number") input.step = "0.01";
+  if (type === "checkbox") input.checked = value;
+  else input.value = value ?? "";
+  input.setAttribute("aria-label", label);
+  return input;
+}
+
+function showReview(result) {
+  const rows = prepareRows(result);
+  if (rows.length === 0) {
+    closeReview();
+    byId("import-message").textContent = "No transactions or balances were found. If this is a PDF, " + PASTE_HELP[0].toLowerCase() + PASTE_HELP.slice(1);
+    return;
+  }
+
+  reviewRows = rows.map((row, index) => {
+    const saved = isAlreadySaved(row);
+    if (saved) row.notes.push("Looks already saved.");
+    const name = `row ${index + 1}`;
+    const fields = {
+      include: makeInput("checkbox", row.include && !saved, `Save ${name}`),
+      date: makeInput("date", row.date, `Date, ${name}`),
+      product: makeInput("text", row.product, `Product, ${name}`),
+      amount: makeInput("number", row.amount, `Amount, ${name}`),
+      balance: makeInput("number", row.previousBalance, `Previous balance, ${name}`)
+    };
+    fields.date.max = todayLocal();
+    fields.product.setAttribute("list", "product-names");
+    fields.product.maxLength = 40;
+    return { fields, description: [row.text, ...row.notes].filter(Boolean).join(" — ") };
+  });
+
+  // Suggest the usual products, and any custom ones already used
+  const names = [...byId("entry-product").options].map((option) => option.value).filter((name) => name !== "custom");
+  const uniqueNames = [...new Set([...names, ...entries.map((entry) => entry.product)])];
+  byId("product-names").replaceChildren(...uniqueNames.map((name) => {
+    const option = makeElement("option");
+    option.value = name;
+    return option;
+  }));
+
+  byId("import-product").value = result.product;
+  byId("review-rows").replaceChildren(makeTable(
+    ["Save", "Date", "Product", "Amount", "Previous balance", "Found in your file"],
+    reviewRows.map(({ fields, description }) => ({
+      cells: [fields.include, fields.date, fields.product, fields.amount, fields.balance, description]
+    }))
+  ));
+  byId("review-message").textContent = "";
+  byId("import-message").textContent = `${rows.length} ${rows.length === 1 ? "row" : "rows"} found. Nothing is saved yet.` +
+    (result.unclearDates ? " Check the dates: they were read as month/day/year." : "");
+  byId("review-form").hidden = false;
+}
+
+function closeReview() {
+  reviewRows = [];
+  byId("review-rows").replaceChildren();
+  byId("review-form").hidden = true;
+  byId("import-file").value = "";
+}
+
+byId("import-file").addEventListener("change", async () => {
+  const file = byId("import-file").files[0];
+  if (!file) return;
+  closeReview();
+
+  const message = byId("import-message");
+  if (file.type.startsWith("image/")) {
+    message.textContent = "Browsers cannot read the text in pictures. " + PASTE_HELP;
+    return;
+  }
+  if (/\.xlsx?$/i.test(file.name)) {
+    message.textContent = "Open it in Excel or Numbers, copy the cells and paste them in the box below, or save it as CSV.";
+    return;
+  }
+
+  message.textContent = "Reading…";
+  try {
+    const isPdf = /\.pdf$/i.test(file.name);
+    readText(isPdf ? await readPdf(new Uint8Array(await file.arrayBuffer())) : await file.text(), file.name);
+  } catch (error) {
+    message.textContent = "This file could not be read. It may be protected or damaged. " + PASTE_HELP;
+  }
+});
+
+byId("import-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  readText(byId("import-text").value, "");
+});
+
+// Changing the product at the top changes every row
+byId("import-product").addEventListener("input", () => {
+  reviewRows.forEach(({ fields }) => { fields.product.value = byId("import-product").value; });
+});
+
+byId("import-cancel").addEventListener("click", () => {
+  closeReview();
+  byId("import-message").textContent = "Import cancelled. Nothing was saved.";
+});
+
+byId("review-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const ticked = reviewRows.filter(({ fields }) => fields.include.checked);
+  const message = byId("review-message");
+  if (ticked.length === 0) {
+    message.textContent = "Tick at least one row to save.";
+    return;
+  }
+
+  // Each entry needs its own id. Ids also keep the order within one day.
+  const firstId = Math.max(Date.now(), ...entries.map((entry) => entry.id + 1));
+  const newEntries = ticked.map(({ fields }, index) => ({
+    id: firstId + index,
+    date: fields.date.value,
+    product: matchExistingName(fields.product.value.trim()),
+    amount: Number(fields.amount.value),
+    previousBalance: fields.balance.value === "" ? null : Number(fields.balance.value)
+  }));
+
+  // Save nothing until every ticked row is complete
+  const wrong = newEntries.findIndex((entry) =>
+    !entry.date || entry.date > todayLocal() || !entry.product || (entry.amount === 0 && entry.previousBalance === null));
+  if (wrong !== -1) {
+    message.textContent = `Row ${reviewRows.indexOf(ticked[wrong]) + 1} needs a date that is not in the future, a product, and an amount or a balance.`;
+    return;
+  }
+
+  entries.push(...newEntries);
+  save(ENTRIES_KEY, entries);
+  closeReview();
+  byId("import-text").value = "";
+  byId("import-message").textContent = `${newEntries.length} ${newEntries.length === 1 ? "entry" : "entries"} saved.`;
+  showEverything();
+});
+
+// ---------- Macro & Affordability ----------
+//
+// Shows the file made by the canadian-macro-affordability skill
+// (see specs/002/spec.md). It is information only: nothing here changes
+// your entries, goals or growth results.
+
+const INSIGHTS_KEY = "cfw_macro_insights";
+const INSIGHTS_FILE = "./data/macro-insights.json";
+const INSIGHTS_MAX_DAYS = 45; // older than this shows a warning
+
+const SIGNAL_CATEGORIES = ["Affordability", "Macro", "Stock Market", "Labour"];
+const TRENDS = { up: "▲ Up", flat: "▬ Flat", down: "▼ Down" };
+
+// What the file must contain. Each value is a check from the list below,
+// or a list of the words that are allowed.
+const INSIGHTS_FIELDS = {
+  "generatedAt": "date",
+  "asOfLabel": "text",
+  "overallSignal": ["Defensive", "Balanced", "Growth"],
+  "metrics.bocPolicyRate.value": "text",
+  "metrics.bocPolicyRate.trend": Object.keys(TRENDS),
+  "metrics.bocPolicyRate.nextDecisionDate": "date or Unverified",
+  "metrics.bocPolicyRate.t4Impact": "text",
+  "metrics.headlineCPI.value": "text",
+  "metrics.headlineCPI.trend": Object.keys(TRENDS),
+  "metrics.headlineCPI.shelterNote": "text",
+  "metrics.realWageSignal.status": ["Lagging", "Keeping Pace", "Outpacing"],
+  "metrics.realWageSignal.note": "text",
+  "disclaimer": "text"
+};
+const SIGNAL_FIELDS = {
+  "category": SIGNAL_CATEGORIES,
+  "headline": "text",
+  "impactLevel": PRIORITY_ORDER,
+  "t4Decision": "text",
+  "sourceName": "text",
+  "sourceUrl": "link"
+};
+const ACTION_FIELDS = {
+  "priority": "number",
+  "action": "text",
+  "account": ["Emergency Fund", "FHSA", "RRSP", "TFSA", "Budget"],
+  "reason": "text"
+};
+
+// Invented numbers, only for previewing the section. Never saved.
+const SAMPLE_INSIGHTS = {
+  generatedAt: todayLocal(),
+  asOfLabel: "Sample month",
+  overallSignal: "Balanced",
+  metrics: {
+    bocPolicyRate: { value: "9.99%", trend: "up", nextDecisionDate: "Unverified", t4Impact: "Sample: a higher rate makes variable-rate loans cost more." },
+    headlineCPI: { value: "8.88%", trend: "down", shelterNote: "Sample: a note about rent, mortgages and groceries." },
+    realWageSignal: { status: "Keeping Pace", note: "Sample: wages compared with prices." }
+  },
+  keySignals: [
+    { category: "Affordability", headline: "Sample: groceries cost more", impactLevel: "Medium", t4Decision: "Sample: review your food budget.", sourceName: "Statistics Canada", sourceUrl: "https://www.statcan.gc.ca/en/start" },
+    { category: "Macro", headline: "Sample: the policy rate changed", impactLevel: "High", t4Decision: "Sample: check your mortgage renewal date.", sourceName: "Bank of Canada", sourceUrl: "https://www.bankofcanada.ca/" },
+    { category: "Stock Market", headline: "Sample: markets moved", impactLevel: "Low", t4Decision: "Sample: keep your long-term plan.", sourceName: "BNN Bloomberg", sourceUrl: "https://www.bnnbloomberg.ca/" },
+    { category: "Labour", headline: "Sample: hiring slowed", impactLevel: "Medium", t4Decision: "Sample: check your emergency fund.", sourceName: "Statistics Canada", sourceUrl: "https://www.statcan.gc.ca/en/start" }
+  ],
+  recommendedActions: [
+    { priority: 1, action: "Sample: build your cushion", account: "Emergency Fund", reason: "Sample: it covers surprises." },
+    { priority: 2, action: "Sample: get your employer match", account: "RRSP", reason: "Sample: a match is extra pay." }
+  ],
+  disclaimer: "Sample data with invented numbers. Not financial advice."
+};
+
+let insights = null;          // the insights on screen
+let insightsAreSample = false;
+let signalFilter = "All";
+
+// ----- Checking the file -----
+
+function isRealDate(text) {
+  if (typeof text !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(text)) return false;
+  const [year, month, day] = text.split("-").map(Number);
+  return makeDate(year, month, day) === text;
+}
+
+// Returns what is wrong with a value, or "" if it is fine.
+// A rule is a word, a list of allowed words, or a function that does the check.
+function findProblem(value, rule) {
+  if (typeof rule === "function") return rule(value);
+  if (value === undefined || value === null || value === "") return "is missing";
+  if (Array.isArray(rule)) return rule.includes(value) ? "" : `must be one of: ${rule.join(", ")}`;
+  if (rule === "number") return Number.isFinite(value) ? "" : "must be a number";
+  if (typeof value !== "string") return "must be text in quotes";
+  if (rule === "link") return /^https?:\/\/\S+$/i.test(value) ? "" : "must be a link that starts with https://";
+  if (rule === "date") return isRealDate(value) ? "" : "must be a date like 2026-12-30";
+  if (rule === "date or Unverified") return isRealDate(value) || value === "Unverified" ? "" : "must be a date like 2026-12-30, or \"Unverified\"";
+  return "";
+}
+
+// Check a group of fields. "metrics.headlineCPI.value" means value, inside headlineCPI, inside metrics.
+function checkFields(data, fields, place) {
+  return Object.entries(fields).flatMap(([path, rule]) => {
+    const value = path.split(".").reduce((part, key) => (part ? part[key] : undefined), data);
+    const problem = findProblem(value, rule);
+    return problem ? [`${place}"${path}" ${problem}.`] : [];
+  });
+}
+
+// Returns a list of problems. An empty list means the file is good.
+function checkInsights(data) {
+  if (typeof data !== "object" || data === null || Array.isArray(data)) {
+    return ["This is not an insights file. It should start with { and contain \"generatedAt\"."];
+  }
+  const problems = checkFields(data, INSIGHTS_FIELDS, "");
+  [["keySignals", SIGNAL_FIELDS], ["recommendedActions", ACTION_FIELDS]].forEach(([name, fields]) => {
+    if (!Array.isArray(data[name]) || data[name].length === 0) {
+      problems.push(`"${name}" is missing or empty.`);
+      return;
+    }
+    data[name].forEach((item, index) => problems.push(...checkFields(item, fields, `${name}, item ${index + 1}: `)));
+  });
+  return problems;
+}
+
+// Turn text into insights: { data, problems }
+function readInsights(text) {
+  if (!text.trim()) return { data: null, problems: ["Choose a file or paste the JSON first."] };
+  try {
+    const data = JSON.parse(text.replace(/^\uFEFF/, ""));
+    return { data, problems: checkInsights(data) };
+  } catch (error) {
+    return { data: null, problems: ["This is not valid JSON. Check that the whole file was copied, from the first { to the last }."] };
+  }
+}
+
+// ----- Showing the insights -----
+
+function makeMacroCard(...children) {
+  const card = makeElement("div", undefined, "macro-card");
+  card.append(...children);
+  return card;
+}
+
+function showInsightsHeading() {
+  const heading = byId("macro-heading");
+  heading.replaceChildren();
+  byId("macro-open").textContent = insights ? "Import / Update JSON" : "Import Insights";
+  if (!insights) return;
+
+  heading.appendChild(makeElement("strong", `${insights.asOfLabel} `));
+  heading.appendChild(makeElement("span", `Overall signal: ${insights.overallSignal}`, "tag strong"));
+  heading.appendChild(makeElement("p", `Generated on ${insights.generatedAt}`, "hint"));
+
+  const next = insights.metrics.bocPolicyRate.nextDecisionDate;
+  const today = todayLocal();
+  const isOld = daysBetween(insights.generatedAt, today) > INSIGHTS_MAX_DAYS || (isRealDate(next) && next < today);
+  if (insightsAreSample) {
+    heading.appendChild(makeElement("p", "⚠️ Sample data: these numbers are invented and are not saved.", "hint"));
+  } else if (isOld) {
+    heading.appendChild(makeElement("p", "⚠️ These insights may be out of date. Run the skill again and import the new file.", "hint"));
+  }
+}
+
+function makeMetricCards() {
+  const { bocPolicyRate: rate, headlineCPI: cpi, realWageSignal: wage } = insights.metrics;
+  const wageClass = { Lagging: "bad", Outpacing: "good" }[wage.status] || "";
+
+  const grid = makeElement("div", undefined, "macro-grid");
+  grid.append(
+    makeMacroCard(
+      makeElement("h4", "Bank of Canada policy rate"),
+      makeElement("p", rate.value, "big"),
+      makeElement("p", TRENDS[rate.trend]),
+      makeElement("p", `Next decision: ${rate.nextDecisionDate}`, "hint"),
+      makeElement("p", rate.t4Impact)
+    ),
+    makeMacroCard(
+      makeElement("h4", "Headline CPI and shelter pressure"),
+      makeElement("p", cpi.value, "big"),
+      makeElement("p", TRENDS[cpi.trend]),
+      makeElement("p", cpi.shelterNote)
+    ),
+    makeMacroCard(
+      makeElement("h4", "Real wage signal"),
+      makeElement("span", wage.status, `tag large ${wageClass}`),
+      makeElement("p", wage.note)
+    )
+  );
+  return grid;
+}
+
+function makeSignalCard(signal) {
+  const link = makeElement("a", signal.sourceName);
+  link.href = signal.sourceUrl;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  const source = makeElement("p", "Source: ", "hint");
+  source.appendChild(link);
+
+  return makeMacroCard(
+    makeElement("span", signal.category, "tag"),
+    makeElement("span", `${signal.impactLevel} impact`, `priority ${signal.impactLevel.toLowerCase()}`),
+    makeElement("h4", signal.headline),
+    makeElement("p", signal.t4Decision),
+    source
+  );
+}
+
+function makeSignals() {
+  const box = makeElement("div");
+  const pills = makeElement("div", undefined, "pills");
+  const grid = makeElement("div", undefined, "macro-grid two");
+  pills.setAttribute("role", "group");
+  pills.setAttribute("aria-label", "Filter key signals by category");
+
+  function showSignals() {
+    [...pills.children].forEach((pill) => pill.setAttribute("aria-pressed", String(pill.textContent === signalFilter)));
+    const matches = insights.keySignals.filter((signal) => signalFilter === "All" || signal.category === signalFilter);
+    grid.replaceChildren(...matches.map(makeSignalCard));
+    if (matches.length === 0) grid.appendChild(makeElement("p", "No signals in this category.", "hint"));
+  }
+
+  ["All", ...SIGNAL_CATEGORIES].forEach((category) => {
+    const pill = makeElement("button", category);
+    pill.type = "button";
+    pill.addEventListener("click", () => {
+      signalFilter = category;
+      showSignals();
+    });
+    pills.appendChild(pill);
+  });
+
+  showSignals();
+  box.append(makeElement("h3", "Key signals"), pills, grid);
+  return box;
+}
+
+function makeActions() {
+  const box = makeElement("div");
+  const grid = makeElement("div", undefined, "macro-grid");
+  [...insights.recommendedActions].sort((a, b) => a.priority - b.priority).forEach((action) => {
+    grid.appendChild(makeMacroCard(
+      makeElement("span", action.account, "tag"),
+      makeElement("h4", `${action.priority}. ${action.action}`),
+      makeElement("p", action.reason)
+    ));
+  });
+  box.append(makeElement("h3", "Recommended T4 actions"), grid);
+  return box;
+}
+
+function showInsights() {
+  const content = byId("macro-content");
+  showInsightsHeading();
+
+  if (insights) {
+    content.replaceChildren(makeMetricCards(), makeSignals(), makeActions(), makeElement("p", insights.disclaimer, "hint"));
+    return;
+  }
+
+  const sampleButton = makeElement("button", "Load Sample Data", "secondary");
+  sampleButton.type = "button";
+  sampleButton.addEventListener("click", () => {
+    insightsAreSample = true;
+    insights = SAMPLE_INSIGHTS;
+    byId("macro-message").textContent = "";
+    showInsights();
+  });
+  content.replaceChildren(
+    makeElement("p", "Run the canadian-macro-affordability skill to generate data/macro-insights.json, then import it here."),
+    sampleButton
+  );
+}
+
+// Save good insights and show them
+function useInsights(data) {
+  insights = data;
+  insightsAreSample = false;
+  signalFilter = "All";
+  save(INSIGHTS_KEY, data);
+  showInsights();
+}
+
+// ----- Import window -----
+
+// Show a title and a list of problems, up to 8
+function showProblems(target, title, problems) {
+  const list = makeElement("ul");
+  problems.slice(0, 8).forEach((problem) => list.appendChild(makeElement("li", problem)));
+  if (problems.length > 8) list.appendChild(makeElement("li", `And ${problems.length - 8} more.`));
+  target.replaceChildren(makeElement("p", title, "bad"), list);
+}
+
+// Check the text in the window and explain the result. Returns the data if it is good.
+function checkInsightsText() {
+  const { data, problems } = readInsights(byId("macro-text").value);
+  const result = byId("macro-check");
+  if (problems.length === 0) {
+    result.replaceChildren(makeElement("p", `✅ This file is valid (${data.asOfLabel}).`, "good"));
+    return data;
+  }
+  showProblems(result, "Please fix this before importing:", problems);
+  return null;
+}
+
+byId("macro-open").addEventListener("click", () => {
+  byId("macro-form").reset();
+  byId("macro-check").replaceChildren();
+  byId("macro-dialog").showModal();
+});
+
+byId("macro-cancel").addEventListener("click", () => byId("macro-dialog").close());
+byId("macro-validate").addEventListener("click", checkInsightsText);
+byId("macro-text").addEventListener("input", () => byId("macro-check").replaceChildren());
+
+// Choosing a file puts its text in the box, and checks it right away
+byId("macro-file").addEventListener("change", async () => {
+  const file = byId("macro-file").files[0];
+  if (!file) return;
+  try {
+    byId("macro-text").value = await file.text();
+    checkInsightsText();
+  } catch (error) {
+    byId("macro-check").replaceChildren(makeElement("p", "This file could not be read. Try pasting its text instead.", "bad"));
+  }
+});
+
+byId("macro-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const data = checkInsightsText();
+  if (!data) return;
+  useInsights(data);
+  byId("macro-dialog").close();
+  byId("macro-message").textContent = "Insights imported.";
+});
+
+// ----- Starting up -----
+
+// On a web server, look for the file next to the app. Browsers do not allow
+// this when the page is opened by double-click, so we do not try it there.
+// Returns a short note for the Update button if the file could not be used.
+async function fetchInsights() {
+  if (!/^https?:$/.test(location.protocol)) return "";
+  try {
+    const response = await fetch(INSIGHTS_FILE, { cache: "no-store", signal: AbortSignal.timeout(UPDATE_WAIT) });
+    if (response.status === 404) return ""; // this site has no insights file
+    if (!response.ok) return "New insights could not be loaded, so the saved ones are shown.";
+    const { data, problems } = readInsights(await response.text());
+    if (problems.length > 0) return "The new insights file has problems, so the saved ones are shown.";
+    // Do not replace newer insights, or a sample or import made while waiting
+    if (insightsAreSample || (insights && insights.generatedAt > data.generatedAt)) return "";
+    useInsights(data);
+    return "";
+  } catch (error) {
+    // No internet or no server: keep what is already on screen
+    return "New insights could not be loaded, so the saved ones are shown.";
+  }
+}
+
+const savedInsights = load(INSIGHTS_KEY, null);
+if (savedInsights && checkInsights(savedInsights).length === 0) insights = savedInsights;
+showInsights();
+
+// ---------- Simulator & Ledger: data ----------
+//
+// See specs/003/spec.md. The calculations are in simulator.js.
+// The ledger is separate from the entries in History.
+
+const LEDGER_KEY = "cfw_ledger_v1";
+const LEDGER_TABLES = ["dim_tax_rules", "dim_accounts", "dim_products", "fact_transactions", "dim_scenarios"];
+const TRANSACTION_TYPES = ["contribution", "withdrawal", "buy", "sell", "dividend"];
+const ASSET_CLASSES = ["ETF", "Mutual Fund", "Stock", "Bond", "GIC", "Cash", "Other"];
+const TAX_TREATMENTS = {
+  "TFSA": "tax_free",
+  "RRSP": "tax_deferred",
+  "FHSA": "deductible_tax_free",
+  "Non-Registered": "taxable",
+  "GIC": "taxable",
+  "Savings": "taxable"
+};
+
+// Room built up since 2009 by someone who was eligible every year (taxtips.ca)
+const TFSA_CUMULATIVE = { 2026: 109000, 2027: 116500 };
+
+// U.S. tax on dividends cannot be recovered in these accounts
+const US_TAX_TYPES = ["TFSA", "FHSA"];
+
+// The default rules come from TAX_FACTS, so there is only one list of limits to update
+function defaultTaxRules() {
+  return Object.entries(TAX_FACTS).flatMap(([yearText, facts]) => {
+    const year = Number(yearText);
+    const rule = (account_type, annual_limit, cumulative_or_lifetime_cap, carryforward_rule) =>
+      ({ year, account_type, annual_limit, cumulative_or_lifetime_cap, carryforward_rule, overcontribution_penalty_pct: 1 });
+    return [
+      rule("TFSA", facts.tfsaLimit, TFSA_CUMULATIVE[year] ?? null, "Unused room carries forward with no time limit."),
+      rule("RRSP", facts.rrspLimit, null, "18% of last year's earned income, up to the annual limit. Unused room carries forward."),
+      rule("FHSA", facts.fhsaLimit, 40000, "Up to 8000 of unused room carries forward.")
+    ];
+  });
+}
+
+// Keep the saved rules, and add any default year that is missing
+function addMissingRules(rules) {
+  const missing = defaultTaxRules().filter((rule) =>
+    !rules.some((saved) => saved.year === rule.year && saved.account_type === rule.account_type));
+  return [...rules, ...missing];
+}
+
+function emptyLedger() {
+  return { dim_tax_rules: defaultTaxRules(), dim_accounts: [], dim_products: [], fact_transactions: [], dim_scenarios: [] };
+}
+
+function isLedgerEmpty() {
+  return LEDGER_TABLES.every((table) => table === "dim_tax_rules" || ledger[table].length === 0);
+}
+
+// Contribution years start in January, so a plan made later in the year starts next year
+function defaultStartYear() {
+  const [year, month] = todayLocal().split("-").map(Number);
+  return month === 1 ? year : year + 1;
+}
+
+// ----- Checking ledger data -----
+
+function numberFrom(min, max) {
+  return (value) => (Number.isFinite(value) && value >= min && value <= max ? "" : `must be a number from ${min} to ${max}`);
+}
+
+function optional(rule) {
+  return (value) => (value === undefined || value === null || value === "" ? "" : findProblem(value, rule));
+}
+
+function yesOrNo(value) {
+  return typeof value === "boolean" ? "" : "must be true or false";
+}
+
+const MOST_MONEY = 1000000000;
+
+const LEDGER_FIELDS = {
+  dim_tax_rules: {
+    "year": numberFrom(2009, 2100),
+    "account_type": ACCOUNT_TYPES,
+    "annual_limit": optional(numberFrom(0, MOST_MONEY)),
+    "cumulative_or_lifetime_cap": optional(numberFrom(0, MOST_MONEY)),
+    "carryforward_rule": optional("text"),
+    "overcontribution_penalty_pct": numberFrom(0, 100)
+  },
+  dim_accounts: {
+    "account_id": "text",
+    "name": "text",
+    "type": ACCOUNT_TYPES,
+    "institution": optional("text"),
+    "carryforward_room": numberFrom(0, 10000000)
+  },
+  dim_products: {
+    "product_id": "text",
+    "ticker": optional("text"),
+    "name": "text",
+    "asset_class": "text",
+    "mer_pct": numberFrom(0, 20),
+    "yield_pct": optional(numberFrom(0, 100)),
+    "currency": ["CAD", "USD"],
+    "us_withholding_risk": yesOrNo
+  },
+  fact_transactions: {
+    "tx_id": "text",
+    "account_id": "text",
+    "product_id": optional("text"),
+    "date": "date",
+    "type": TRANSACTION_TYPES,
+    "amount": numberFrom(0.01, MOST_MONEY),
+    "units": optional(numberFrom(0, MOST_MONEY))
+  },
+  dim_scenarios: {
+    "scenario_id": "text",
+    "name": "text",
+    "account_id": optional("text"),
+    "product_id": optional("text"),
+    "overflow_account_type": optional(["Non-Registered"])
+  }
+};
+
+const LEDGER_IDS = {
+  dim_accounts: "account_id",
+  dim_products: "product_id",
+  fact_transactions: "tx_id",
+  dim_scenarios: "scenario_id"
+};
+
+function findById(table, id) {
+  return ledger[table].find((item) => item[LEDGER_IDS[table]] === id);
+}
+
+// Fill in what a scenario left out. Older or shorter files stay usable this way.
+function completeScenario(scenario, accounts) {
+  const account = accounts.find((item) => item.account_id === scenario.account_id);
+  return {
+    ...scenario,
+    account_id: account ? account.account_id : null,
+    product_id: scenario.product_id ?? null,
+    account_type: account ? account.type : scenario.account_type,
+    carryforward_room: account ? account.carryforward_room : scenario.carryforward_room ?? 0,
+    start_year: scenario.start_year ?? defaultStartYear(),
+    enforce_room_limits: scenario.enforce_room_limits ?? true
+  };
+}
+
+// Problems in a list of scenarios. "accounts" are the ones they may point to.
+function checkScenarioList(scenarios, accounts) {
+  return scenarios.flatMap((scenario, index) => {
+    const place = `dim_scenarios, item ${index + 1}: `;
+    if (typeof scenario !== "object" || scenario === null) return [`${place}must be an object with { }.`];
+    const problems = checkFields(scenario, LEDGER_FIELDS.dim_scenarios, place);
+    if (scenario.account_id && !scenario.account_type && !accounts.some((item) => item.account_id === scenario.account_id)) {
+      return [...problems, `${place}account "${scenario.account_id}" is not in your ledger. Add the account first, or add "account_type" to the scenario.`];
+    }
+    if (scenario.enforce_room_limits !== undefined && typeof scenario.enforce_room_limits !== "boolean") {
+      problems.push(`${place}"enforce_room_limits" must be true or false.`);
+    }
+    return [...problems, ...checkScenario(completeScenario(scenario, accounts)).map((problem) => place + problem)];
+  });
+}
+
+// Returns a list of problems in a complete store. An empty list means it is good.
+function checkStore(data) {
+  const problems = [];
+  LEDGER_TABLES.forEach((table) => {
+    if (!Array.isArray(data[table])) problems.push(`"${table}" is missing or is not a list.`);
+  });
+  if (problems.length > 0) return problems;
+
+  LEDGER_TABLES.filter((table) => table !== "dim_scenarios").forEach((table) => {
+    data[table].forEach((item, index) => {
+      problems.push(...checkFields(item, LEDGER_FIELDS[table], `${table}, item ${index + 1}: `));
+    });
+  });
+  if (problems.length > 0) return problems;
+  problems.push(...checkScenarioList(data.dim_scenarios, data.dim_accounts));
+  if (problems.length > 0) return problems;
+
+  // Nothing may appear twice
+  Object.entries(LEDGER_IDS).forEach(([table, idName]) => {
+    const ids = data[table].map((item) => item[idName]);
+    const repeated = ids.find((id, index) => ids.indexOf(id) !== index);
+    if (repeated) problems.push(`${table}: "${idName}" ${repeated} is used more than once.`);
+  });
+  const years = data.dim_tax_rules.map((rule) => `${rule.year} ${rule.account_type}`);
+  const repeatedYear = years.find((label, index) => years.indexOf(label) !== index);
+  if (repeatedYear) problems.push(`dim_tax_rules: ${repeatedYear} is there more than once.`);
+  data.dim_tax_rules.forEach((rule) => {
+    if (LIMITED_TYPES.includes(rule.account_type) && !Number.isFinite(rule.annual_limit)) {
+      problems.push(`dim_tax_rules: ${rule.year} ${rule.account_type} needs an "annual_limit".`);
+    }
+  });
+
+  // Links must point to something that exists
+  const accountIds = data.dim_accounts.map((item) => item.account_id);
+  const productIds = data.dim_products.map((item) => item.product_id);
+  data.fact_transactions.forEach((item, index) => {
+    const place = `fact_transactions, item ${index + 1}: `;
+    if (!accountIds.includes(item.account_id)) problems.push(`${place}account "${item.account_id}" does not exist.`);
+    if (item.product_id && !productIds.includes(item.product_id)) problems.push(`${place}product "${item.product_id}" does not exist.`);
+    if (["buy", "sell"].includes(item.type) && !item.product_id) problems.push(`${place}a ${item.type} needs a product.`);
+  });
+  return problems;
+}
+
+// ----- Loading and saving -----
+
+function loadLedger() {
+  const saved = load(LEDGER_KEY, null);
+  if (!saved) return emptyLedger();
+  if (typeof saved !== "object" || checkStore({ ...saved }).length > 0) {
+    // Keep a copy, so the next save does not wipe data that might be repaired
+    save(`${LEDGER_KEY}_damaged`, saved);
+    return emptyLedger();
+  }
+  return { ...saved, dim_tax_rules: addMissingRules(saved.dim_tax_rules) };
+}
+
+let ledger = loadLedger();
+
+function saveLedger() {
+  save(LEDGER_KEY, ledger);
+  showLedger();
+}
+
+// Make an ID that is not used yet, such as acc_3
+function newId(table, prefix) {
+  let number = ledger[table].length + 1;
+  while (findById(table, `${prefix}_${number}`)) number++;
+  return `${prefix}_${number}`;
+}
+
+// Invented examples. Their IDs start with "sample_", so they can be removed together.
+function sampleLedger() {
+  const year = defaultStartYear();
+  const date = todayLocal();
+  const scenario = (id, name, product_id, mer_pct, monthly_pmt, years) => ({
+    scenario_id: id, name, account_id: "sample_tfsa", product_id, initial_pv: 10000, monthly_pmt, years,
+    nominal_return_pct: 7, mer_pct, inflation_pct: 2.5, overflow_account_type: "Non-Registered",
+    account_type: "TFSA", carryforward_room: 0, start_year: year, enforce_room_limits: true
+  });
+  return {
+    ...emptyLedger(),
+    dim_accounts: [
+      { account_id: "sample_tfsa", name: "Sample TFSA", type: "TFSA", institution: "Sample Bank", carryforward_room: 0, tax_treatment: "tax_free" },
+      { account_id: "sample_rrsp", name: "Sample RRSP", type: "RRSP", institution: "Sample Bank", carryforward_room: 12000, tax_treatment: "tax_deferred" }
+    ],
+    dim_products: [
+      { product_id: "sample_etf", ticker: "SAMPLE-A", name: "Sample low-fee ETF", asset_class: "ETF", mer_pct: 0.2, yield_pct: 1.8, currency: "CAD", us_withholding_risk: false },
+      { product_id: "sample_fund", ticker: "SAMPLE-B", name: "Sample mutual fund", asset_class: "Mutual Fund", mer_pct: 2, yield_pct: 1.5, currency: "CAD", us_withholding_risk: false },
+      { product_id: "sample_us", ticker: "SAMPLE-C", name: "Sample U.S. dividend ETF", asset_class: "ETF", mer_pct: 0.3, yield_pct: 3, currency: "USD", us_withholding_risk: true }
+    ],
+    fact_transactions: [
+      { tx_id: "sample_tx_1", account_id: "sample_tfsa", product_id: null, date, type: "contribution", amount: 5000, units: null },
+      { tx_id: "sample_tx_2", account_id: "sample_tfsa", product_id: "sample_etf", date, type: "buy", amount: 3000, units: 100 },
+      { tx_id: "sample_tx_3", account_id: "sample_tfsa", product_id: "sample_us", date, type: "buy", amount: 2000, units: 40 }
+    ],
+    dim_scenarios: [
+      scenario("sample_scn_etf", "Sample: ETF, 0.20% MER", "sample_etf", 0.2, 500, 25),
+      scenario("sample_scn_fund", "Sample: mutual fund, 2.00% MER", "sample_fund", 2, 500, 25),
+      scenario("sample_scn_over", "Sample: over the TFSA limit", "sample_etf", 0.2, 1000, 10)
+    ]
+  };
+}
+
+function isSample(id) {
+  return typeof id === "string" && id.startsWith("sample_");
+}
+
+// Remove the samples, but keep a sample account or product that your own transactions use
+function removeSampleData() {
+  ledger.fact_transactions = ledger.fact_transactions.filter((item) => !isSample(item.tx_id));
+  ledger.dim_scenarios = ledger.dim_scenarios.filter((item) => !isSample(item.scenario_id));
+  ["dim_accounts", "dim_products"].forEach((table) => {
+    const idName = LEDGER_IDS[table];
+    ledger[table]
+      .filter((item) => isSample(item[idName]) && !ledger.fact_transactions.some((tx) => tx[idName] === item[idName]))
+      .forEach((item) => removeLinkedItem(table, item));
+  });
+}
+
+// Remove an account or product. Scenarios that used it keep a copy of its settings.
+function removeLinkedItem(table, item) {
+  const idName = LEDGER_IDS[table];
+  ledger.dim_scenarios = ledger.dim_scenarios.map((scenario) =>
+    (scenario[idName] === item[idName] ? { ...completeScenario(scenario, ledger.dim_accounts), [idName]: null } : scenario));
+  ledger[table] = ledger[table].filter((other) => other !== item);
+}
+
+// ---------- Simulator & Ledger: accounts, products and transactions ----------
+
+function makeButton(text, onClick, className = "secondary small") {
+  const button = makeElement("button", text, className);
+  button.type = "button";
+  button.addEventListener("click", onClick);
+  return button;
+}
+
+function amountCell(text) {
+  return { text, className: "number" };
+}
+
+function amountHeading(text) {
+  return { text, className: "number" };
+}
+
+function choices(list) {
+  return list.map((value) => ({ value, text: value }));
+}
+
+function productLabel(product) {
+  return product.ticker ? `${product.ticker} (${product.name})` : product.name;
+}
+
+// The fields shown when adding or editing. "key" is the name used in the saved data.
+const LEDGER_FORMS = {
+  dim_accounts: {
+    title: "account",
+    prefix: "acc",
+    fields: () => [
+      { key: "name", label: "Name", type: "text" },
+      { key: "type", label: "Type", type: "select", options: choices(ACCOUNT_TYPES) },
+      { key: "institution", label: "Institution (optional)", type: "text", optional: true },
+      { key: "carryforward_room", label: "Available carryforward room ($)", type: "number", start: 0,
+        hint: "Unused room from earlier years, from CRA My Account. Do not include the new room for the first year you simulate." }
+    ]
+  },
+  dim_products: {
+    title: "product",
+    prefix: "prd",
+    fields: () => [
+      { key: "ticker", label: "Ticker (optional)", type: "text", optional: true },
+      { key: "name", label: "Name", type: "text" },
+      { key: "asset_class", label: "Asset class", type: "select", options: choices(ASSET_CLASSES) },
+      { key: "mer_pct", label: "MER (%)", type: "number", start: 0 },
+      { key: "yield_pct", label: "Yield (%, optional)", type: "number", optional: true },
+      { key: "currency", label: "Currency", type: "select", options: choices(["CAD", "USD"]) },
+      { key: "us_withholding_risk", label: "Pays U.S. dividends (withholding tax risk)", type: "checkbox" }
+    ]
+  },
+  fact_transactions: {
+    title: "transaction",
+    prefix: "tx",
+    fields: () => [
+      { key: "date", label: "Date", type: "date", start: todayLocal() },
+      { key: "type", label: "Type", type: "select", options: choices(TRANSACTION_TYPES) },
+      { key: "account_id", label: "Account", type: "select",
+        options: ledger.dim_accounts.map((item) => ({ value: item.account_id, text: item.name })) },
+      { key: "product_id", label: "Product (needed to buy or sell)", type: "select", optional: true,
+        options: [{ value: "", text: "None (cash)" }, ...ledger.dim_products.map((item) => ({ value: item.product_id, text: productLabel(item) }))] },
+      { key: "amount", label: "Amount (CAD)", type: "number" },
+      { key: "units", label: "Units (optional)", type: "number", optional: true }
+    ]
+  }
+};
+
+let editing = null; // what the drawer is changing: { table, item, inputs }
+
+function makeSelect(options, value) {
+  const select = makeElement("select");
+  options.forEach((option) => select.add(new Option(option.text, option.value)));
+  if (value !== undefined && value !== null) select.value = value;
+  return select;
+}
+
+function openDrawer(table, item) {
+  const form = LEDGER_FORMS[table];
+  const inputs = {};
+  const labels = form.fields().map((field) => {
+    const value = item ? item[field.key] : field.start;
+    let input;
+    if (field.type === "select") {
+      // Keep an unusual choice that came from an imported file
+      const options = value && !field.options.some((option) => option.value === value)
+        ? [...field.options, { value, text: value }] : field.options;
+      input = makeSelect(options, value);
+    } else {
+      input = makeElement("input");
+      input.type = field.type;
+      if (field.type === "number") input.step = "any";
+      if (field.type === "checkbox") input.checked = Boolean(value);
+      else input.value = value ?? "";
+    }
+    if (field.type !== "checkbox") input.required = !field.optional;
+    inputs[field.key] = input;
+
+    const label = makeElement("label", field.type === "checkbox" ? undefined : field.label, field.type === "checkbox" ? "check" : "");
+    label.appendChild(input);
+    if (field.type === "checkbox") label.append(field.label);
+    if (field.hint) label.appendChild(makeElement("small", field.hint));
+    return label;
+  });
+
+  editing = { table, item, inputs };
+  byId("drawer-title").textContent = `${item ? "Edit" : "Add"} ${form.title}`;
+  byId("drawer-fields").replaceChildren(...labels);
+  byId("drawer-check").replaceChildren();
+  byId("drawer").showModal();
+}
+
+byId("drawer-cancel").addEventListener("click", () => byId("drawer").close());
+
+byId("drawer-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const { table, item, inputs } = editing;
+  const form = LEDGER_FORMS[table];
+  const idName = LEDGER_IDS[table];
+  const record = { ...item, [idName]: item ? item[idName] : newId(table, form.prefix) };
+
+  form.fields().forEach((field) => {
+    const input = inputs[field.key];
+    if (field.type === "checkbox") record[field.key] = input.checked;
+    else if (input.value.trim() === "") record[field.key] = null;
+    else record[field.key] = field.type === "number" ? Number(input.value) : input.value.trim();
+  });
+  if (table === "dim_accounts") record.tax_treatment = TAX_TREATMENTS[record.type];
+
+  const problems = checkFields(record, LEDGER_FIELDS[table], "");
+  if (["buy", "sell"].includes(record.type) && !record.product_id) problems.push(`Choose the product you want to ${record.type}.`);
+  if (table === "fact_transactions" && record.date > todayLocal()) problems.push("The date cannot be in the future.");
+  if (problems.length > 0) {
+    showProblems(byId("drawer-check"), "Please fix this before saving:", problems);
+    return;
+  }
+
+  if (item) ledger[table] = ledger[table].map((other) => (other === item ? record : other));
+  else ledger[table].push(record);
+  byId("drawer").close();
+  byId("ledger-message").textContent = `Saved the ${form.title}.`;
+  saveLedger();
+});
+
+function deleteLedgerItem(table, item, name) {
+  const idName = LEDGER_IDS[table];
+  const title = LEDGER_FORMS[table].title;
+  const linked = table === "fact_transactions" ? 0 : ledger.fact_transactions.filter((tx) => tx[idName] === item[idName]).length;
+  if (linked > 0) {
+    byId("ledger-message").textContent = `${name} is used by ${linked} transaction${linked === 1 ? "" : "s"}. Delete or change those first.`;
+    return;
+  }
+  if (!window.confirm(`Delete this ${title}: ${name}? This cannot be undone.`)) return;
+  removeLinkedItem(table, item);
+  byId("ledger-message").textContent = `Deleted the ${title}.`;
+  saveLedger();
+}
+
+function makeRowButtons(table, item, name) {
+  const buttons = makeElement("div", undefined, "row-buttons");
+  const edit = makeButton("Edit", () => openDrawer(table, item));
+  const remove = makeButton("Delete", () => deleteLedgerItem(table, item, name), "delete");
+  edit.setAttribute("aria-label", `Edit ${name}`);
+  remove.setAttribute("aria-label", `Delete ${name}`);
+  buttons.append(edit, remove);
+  return buttons;
+}
+
+// Is a product that pays U.S. dividends used in a TFSA or FHSA? Returns the account types.
+function findUsTaxAccounts(product) {
+  if (!product.us_withholding_risk) return [];
+  const types = ledger.fact_transactions
+    .filter((tx) => tx.product_id === product.product_id)
+    .map((tx) => findById("dim_accounts", tx.account_id).type);
+  return US_TAX_TYPES.filter((type) => types.includes(type));
+}
+
+function makeNameWithBadge(name, badge) {
+  const box = makeElement("div", name);
+  if (badge) {
+    const line = makeElement("div");
+    line.append(makeElement("span", `⚠ ${badge}`, "tag warning"));
+    box.append(line);
+  }
+  return box;
+}
+
+// One heading, "Add" button and table
+function makeLedgerTable(table, title, headings, rows, emptyText) {
+  const section = makeElement("div");
+  const bar = makeElement("div", undefined, "macro-bar");
+  const add = makeButton(`Add ${LEDGER_FORMS[table].title}`, () => openDrawer(table, null));
+  if (table === "fact_transactions") add.disabled = ledger.dim_accounts.length === 0;
+  bar.append(makeElement("h3", title), add);
+  section.append(bar, rows.length > 0 ? makeTable(headings, rows) : makeElement("p", emptyText, "hint"));
+  return section;
+}
+
+function showAccountsAndProducts() {
+  const accounts = ledger.dim_accounts.map((item) => ({
+    cells: [item.name, item.type, item.institution || "—",
+      amountCell(LIMITED_TYPES.includes(item.type) ? money.format(item.carryforward_room) : "No limit"),
+      makeRowButtons("dim_accounts", item, item.name)]
+  }));
+
+  const products = ledger.dim_products.map((item) => {
+    const places = findUsTaxAccounts(item);
+    return {
+      cells: [item.ticker || "—",
+        makeNameWithBadge(item.name, places.length > 0 && `15% U.S. tax in ${places.join(" and ")}`),
+        item.asset_class, amountCell(`${item.mer_pct.toFixed(2)}%`),
+        amountCell(Number.isFinite(item.yield_pct) ? `${item.yield_pct.toFixed(2)}%` : "—"),
+        item.currency, item.us_withholding_risk ? "Yes" : "No",
+        makeRowButtons("dim_products", item, item.name)]
+    };
+  });
+
+  const transactions = [...ledger.fact_transactions].sort((a, b) => b.date.localeCompare(a.date)).map((item) => {
+    const account = findById("dim_accounts", item.account_id);
+    const product = item.product_id ? findById("dim_products", item.product_id) : null;
+    const hasRisk = product && product.us_withholding_risk && US_TAX_TYPES.includes(account.type);
+    return {
+      cells: [item.date, item.type, account.name,
+        makeNameWithBadge(product ? productLabel(product) : "—", hasRisk && "U.S. tax"),
+        amountCell(money.format(item.amount)), amountCell(Number.isFinite(item.units) ? String(item.units) : "—"),
+        makeRowButtons("fact_transactions", item, `${item.type} on ${item.date}`)]
+    };
+  });
+
+  byId("ledger-tables").replaceChildren(
+    makeLedgerTable("dim_accounts", "Accounts",
+      ["Name", "Type", "Institution", amountHeading("Carryforward room"), ""], accounts, "No accounts yet."),
+    makeLedgerTable("dim_products", "Products",
+      ["Ticker", "Name", "Asset class", amountHeading("MER"), amountHeading("Yield"), "Currency", "U.S. dividends", ""], products, "No products yet."),
+    makeLedgerTable("fact_transactions", "Transactions",
+      ["Date", "Type", "Account", "Product", amountHeading("Amount"), amountHeading("Units"), ""], transactions,
+      ledger.dim_accounts.length === 0 ? "Add an account first, then its transactions." : "No transactions yet.")
+  );
+}
+
+// ---------- Simulator & Ledger: tax rules window ----------
+
+let ruleInputs = []; // the rules being edited, with their input fields
+
+function showRules(rules) {
+  const smallInput = (value, label, max) => {
+    const input = makeInput("number", value ?? "", label);
+    input.min = 0;
+    input.max = max;
+    input.step = "any";
+    return input;
+  };
+  ruleInputs = [...rules].sort((a, b) => a.year - b.year).map((rule) => {
+    const name = `${rule.year} ${rule.account_type}`;
+    const isLimited = LIMITED_TYPES.includes(rule.account_type);
+    const limit = smallInput(rule.annual_limit, `${name} annual limit`, MOST_MONEY);
+    limit.required = isLimited;
+    return {
+      rule, limit,
+      cap: smallInput(rule.cumulative_or_lifetime_cap, `${name} total cap`, MOST_MONEY),
+      penalty: smallInput(rule.overcontribution_penalty_pct, `${name} penalty`, 100)
+    };
+  });
+  byId("rules-table").replaceChildren(makeTable(
+    ["Year", "Account", "Annual limit ($)", "Total cap ($)", "Penalty (% a month)"],
+    ruleInputs.map((row) => ({ cells: [String(row.rule.year), row.rule.account_type, row.limit, row.cap, row.penalty] }))
+  ));
+}
+
+byId("rules-open").addEventListener("click", () => {
+  showRules(ledger.dim_tax_rules);
+  byId("rules-dialog").showModal();
+});
+byId("rules-reset").addEventListener("click", () => showRules(defaultTaxRules()));
+byId("rules-cancel").addEventListener("click", () => byId("rules-dialog").close());
+
+byId("rules-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const numberOrNull = (input) => (input.value === "" ? null : Number(input.value));
+  ledger.dim_tax_rules = ruleInputs.map((row) => ({
+    ...row.rule,
+    annual_limit: numberOrNull(row.limit),
+    cumulative_or_lifetime_cap: numberOrNull(row.cap),
+    overcontribution_penalty_pct: Number(row.penalty.value)
+  }));
+  byId("rules-dialog").close();
+  byId("ledger-message").textContent = "Tax rules saved.";
+  saveLedger();
+});
+
+// ---------- Simulator & Ledger: export and import ----------
+
+byId("ledger-export").addEventListener("click", async () => {
+  const isGiven = await giveFile("store.json", ledger);
+  byId("ledger-message").textContent = isGiven
+    ? "store.json was created. It contains your financial data, so keep it private."
+    : "Export cancelled.";
+});
+
+// Turn text into ledger data: { kind: "store" or "scenarios", data, problems }
+function readLedgerFile(text) {
+  if (!text.trim()) return { problems: ["Choose a file or paste the JSON first."] };
+  let data;
+  try {
+    data = JSON.parse(text.replace(/^\uFEFF/, ""));
+  } catch (error) {
+    return { problems: ["This is not valid JSON. Check that the whole file was copied, from the first { to the last }."] };
+  }
+  if (typeof data !== "object" || data === null || Array.isArray(data)) {
+    return { problems: ["This is not a ledger file. It should start with { and contain \"dim_scenarios\"."] };
+  }
+  if (data.scenario_id) data = { dim_scenarios: [data] }; // one scenario on its own
+
+  const found = LEDGER_TABLES.filter((table) => table in data);
+  if (found.length === 1 && found[0] === "dim_scenarios") {
+    if (!Array.isArray(data.dim_scenarios) || data.dim_scenarios.length === 0) return { problems: ["\"dim_scenarios\" is empty or is not a list."] };
+    return { kind: "scenarios", data, problems: checkScenarioList(data.dim_scenarios, ledger.dim_accounts) };
+  }
+  return { kind: "store", data, problems: checkStore(data) };
+}
+
+function checkLedgerText() {
+  const result = readLedgerFile(byId("ledger-text").value);
+  if (result.problems.length > 0) {
+    showProblems(byId("ledger-check"), "Please fix this before importing:", result.problems);
+    return null;
+  }
+  const count = result.data.dim_scenarios.length;
+  byId("ledger-check").replaceChildren(makeElement("p", result.kind === "store"
+    ? `✅ Valid store: ${result.data.dim_accounts.length} accounts, ${result.data.dim_products.length} products, ${result.data.fact_transactions.length} transactions, ${count} scenarios.`
+    : `✅ Valid: ${count} scenario${count === 1 ? "" : "s"} to add.`, "good"));
+  return result;
+}
+
+byId("ledger-import").addEventListener("click", () => {
+  byId("ledger-form").reset();
+  byId("ledger-check").replaceChildren();
+  byId("ledger-dialog").showModal();
+});
+byId("ledger-cancel").addEventListener("click", () => byId("ledger-dialog").close());
+byId("ledger-validate").addEventListener("click", checkLedgerText);
+byId("ledger-text").addEventListener("input", () => byId("ledger-check").replaceChildren());
+
+byId("ledger-file").addEventListener("change", async () => {
+  const file = byId("ledger-file").files[0];
+  if (!file) return;
+  try {
+    byId("ledger-text").value = await file.text();
+    checkLedgerText();
+  } catch (error) {
+    byId("ledger-check").replaceChildren(makeElement("p", "This file could not be read. Try pasting its text instead.", "bad"));
+  }
+});
+
+byId("ledger-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const result = checkLedgerText();
+  if (!result) return;
+
+  if (result.kind === "store") {
+    if (!isLedgerEmpty() && !window.confirm("Replace your whole ledger with this file? Export it first if you want to keep it.")) return;
+    ledger = {
+      dim_tax_rules: addMissingRules(result.data.dim_tax_rules),
+      dim_accounts: result.data.dim_accounts,
+      dim_products: result.data.dim_products,
+      fact_transactions: result.data.fact_transactions,
+      dim_scenarios: result.data.dim_scenarios.map((item) => completeScenario(item, result.data.dim_accounts))
+    };
+    byId("ledger-message").textContent = "Ledger imported.";
+  } else {
+    result.data.dim_scenarios.forEach((item) => {
+      const scenario = completeScenario(item, ledger.dim_accounts);
+      if (!findById("dim_products", scenario.product_id)) scenario.product_id = null;
+      if (findById("dim_scenarios", scenario.scenario_id)) scenario.scenario_id = newId("dim_scenarios", "scn");
+      ledger.dim_scenarios.push(scenario);
+    });
+    byId("ledger-message").textContent = "Scenarios added. Find them under Saved scenarios.";
+  }
+  byId("ledger-dialog").close();
+  saveLedger();
+});
+
+// ---------- Simulator & Ledger: simulator form ----------
+
+// Each number field in the form, and its name in the scenario
+const SIM_NUMBERS = {
+  "sim-pv": "initial_pv",
+  "sim-pmt": "monthly_pmt",
+  "sim-years": "years",
+  "sim-return": "nominal_return_pct",
+  "sim-mer": "mer_pct",
+  "sim-inflation": "inflation_pct",
+  "sim-start": "start_year"
+};
+
+// Read the form as a scenario. A blank field becomes NaN, so it is reported.
+function readSimulatorForm() {
+  const numberIn = (id) => (byId(id).value === "" ? NaN : Number(byId(id).value));
+  const scenario = {
+    account_id: byId("sim-account").value || null,
+    product_id: byId("sim-product").value || null,
+    account_type: byId("sim-type").value,
+    carryforward_room: LIMITED_TYPES.includes(byId("sim-type").value) ? numberIn("sim-room") : 0,
+    enforce_room_limits: byId("sim-enforce").checked
+  };
+  Object.entries(SIM_NUMBERS).forEach(([id, name]) => { scenario[name] = numberIn(id); });
+  const complete = completeScenario(scenario, ledger.dim_accounts);
+  complete.overflow_account_type = LIMITED_TYPES.includes(complete.account_type) ? "Non-Registered" : null;
+  return complete;
+}
+
+function fillSimulatorForm(scenario) {
+  byId("sim-account").value = scenario.account_id ?? "";
+  byId("sim-product").value = scenario.product_id ?? "";
+  byId("sim-type").value = scenario.account_type;
+  byId("sim-room").value = scenario.carryforward_room;
+  byId("sim-enforce").checked = scenario.enforce_room_limits;
+  Object.entries(SIM_NUMBERS).forEach(([id, name]) => { byId(id).value = scenario[name]; });
+  byId("sim-name").value = scenario.name ?? "";
+}
+
+// Refill a list of choices, and keep the current choice if it still exists
+function refillSelect(id, options) {
+  const select = byId(id);
+  const current = select.value;
+  select.replaceChildren(...options.map((option) => new Option(option.text, option.value)));
+  select.value = options.some((option) => option.value === current) ? current : options[0].value;
+}
+
+// Friendly names for the messages from checkScenario
+const SIM_LABELS = {
+  initial_pv: "Starting balance",
+  monthly_pmt: "Monthly contribution",
+  years: "Time horizon",
+  nominal_return_pct: "Nominal annual return",
+  mer_pct: "MER",
+  inflation_pct: "Inflation",
+  carryforward_room: "Carryforward room",
+  start_year: "First year"
+};
+
+// Run a scenario: { result } or { problems }
+function simulate(scenario) {
+  const problems = checkScenario(scenario);
+  if (problems.length > 0) {
+    return { problems: problems.map((text) => text.replace(/^"(\w+)"/, (all, name) => SIM_LABELS[name] ?? all)) };
+  }
+  try {
+    return { result: runSimulation(scenario, ledger.dim_tax_rules) };
+  } catch (error) {
+    return { problems: [error.message] };
+  }
+}
+
+function lastOf(list) {
+  return list[list.length - 1];
+}
+
+// What the reader should know about these results
+function getSimulatorNotes(scenario, result) {
+  const type = scenario.account_type;
+  const isLimited = LIMITED_TYPES.includes(type);
+  const notes = [];
+  if (isLimited && !scenario.enforce_room_limits) {
+    notes.push(`Room limits are off, so this plan may put more in the ${type} than the CRA allows. The penalty is usually 1% a month on the excess.`);
+  }
+  if (isLimited && scenario.enforce_room_limits) {
+    if (type === "RRSP") {
+      notes.push("This uses the highest RRSP limit. Your own limit is 18% of last year's earned income, less any pension adjustment. If it is lower, enter it in Tax Rules.");
+    }
+    if (type === "FHSA") {
+      notes.push("The starting balance is counted as past contributions toward the FHSA lifetime cap.");
+    }
+    const lastRuleYear = Math.max(...ledger.dim_tax_rules.filter((rule) => rule.account_type === type).map((rule) => rule.year));
+    if (lastOf(result.yearly).year > lastRuleYear) {
+      notes.push(`Limits after ${lastRuleYear} are not known, so the ${lastRuleYear} limit is repeated.`);
+    }
+  }
+  if (type === "FHSA" && scenario.years > 15) notes.push("An FHSA can usually stay open for about 15 years, so check a shorter plan.");
+  if (type === "RRSP") notes.push("RRSP results are before the tax you pay on withdrawals, and do not include a refund.");
+  if (!isLimited || result.overflowTotal > 0) notes.push("Money outside registered accounts is shown before tax on its growth.");
+
+  const product = findById("dim_products", scenario.product_id);
+  if (product && product.us_withholding_risk && US_TAX_TYPES.includes(type)) {
+    notes.push(`⚠ ${product.name} pays U.S. dividends. In a ${type}, 15% U.S. tax is usually withheld from them and cannot be recovered. This is not included in the results.`);
+  }
+  notes.push("Estimates for education only, not financial advice. Real returns change every year.");
+  return notes;
+}
+
+function showSummary(result) {
+  const end = lastOf(result.yearly);
+  const overflowCard = makeMacroCard(
+    makeElement("h4", "Overflow amount"),
+    makeElement("p", money.format(result.overflowTotal), "big")
+  );
+  if (result.overflowTotal > 0) {
+    overflowCard.classList.add("warning");
+    overflowCard.append(
+      makeElement("span", "⚠ Over the limit", "tag warning"),
+      makeElement("p", `Starts in ${result.overflowStartYear}. Goes to a Non-Registered account.`, "message")
+    );
+  }
+  byId("sim-summary").replaceChildren(
+    ...[
+      ["Total contributed", end.totalContributed, "Includes the starting balance"],
+      ["Nominal future value", end.totalNominalFV, `At the end of ${end.year}`],
+      ["Real value (today's $)", end.totalRealFV, "After inflation"],
+      ["Total MER fee drag", end.cumulativeMerDrag, "Compared with a 0% MER"]
+    ].map(([title, value, note]) => makeMacroCard(
+      makeElement("h4", title), makeElement("p", money.format(value), "big"), makeElement("p", note, "message"))),
+    overflowCard
+  );
+}
+
+function showYearlyTable(result) {
+  byId("sim-table").replaceChildren(makeTable(
+    ["Year", amountHeading("Sheltered balance"), amountHeading("Overflow balance"), amountHeading("Total nominal"),
+      amountHeading("Real value (today's $)"), amountHeading("Cumulative contributed")],
+    result.yearly.map((row) => ({
+      className: row.year === result.overflowStartYear ? "total" : "",
+      cells: [String(row.year), ...[row.shelteredNominalFV, row.overflowNominalFV, row.totalNominalFV, row.totalRealFV, row.totalContributed]
+        .map((value) => amountCell(money.format(value)))]
+    }))
+  ));
+}
+
+function showSimulator() {
+  const scenario = readSimulatorForm();
+  const isCustom = !scenario.account_id;
+  byId("sim-type-label").hidden = !isCustom;
+  byId("sim-room-label").hidden = !isCustom || !LIMITED_TYPES.includes(scenario.account_type);
+  byId("sim-account-hint").textContent = isCustom ? ""
+    : `${scenario.account_type}${LIMITED_TYPES.includes(scenario.account_type) ? `, ${money.format(scenario.carryforward_room)} of carryforward room` : ", no contribution limit"}`;
+
+  const { result, problems } = simulate(scenario);
+  byId("sim-results").hidden = !result;
+  byId("sim-problems").replaceChildren();
+  if (result) {
+    showSummary(result);
+    showYearlyTable(result);
+    chartData = {
+      labels: ["Start", ...result.yearly.map((row) => String(row.year))],
+      series: [
+        { name: "Nominal future value", short: "Nominal", colour: "var(--chart-1)", values: [scenario.initial_pv, ...result.yearly.map((row) => row.totalNominalFV)] },
+        { name: "Real value (today's $)", short: "Real", colour: "var(--chart-2)", values: [scenario.initial_pv, ...result.yearly.map((row) => row.totalRealFV)] },
+        { name: "Total contributed", short: "Contributed", colour: "var(--chart-3)", values: [scenario.initial_pv, ...result.yearly.map((row) => row.totalContributed)] }
+      ]
+    };
+    drawChart();
+    const notes = makeElement("ul", undefined, "hint");
+    getSimulatorNotes(scenario, result).forEach((note) => notes.appendChild(makeElement("li", note)));
+    byId("sim-notes").replaceChildren(notes);
+  } else {
+    showProblems(byId("sim-problems"), "Please check these fields:", problems);
+  }
+  showComparison();
+}
+
+// ---------- Simulator & Ledger: chart ----------
+
+let chartData = null;
+const shortMoney = new Intl.NumberFormat("en-CA", { style: "currency", currency: "CAD", notation: "compact", maximumFractionDigits: 1 });
+
+function makeSvg(tag, attributes, text) {
+  const element = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  Object.entries(attributes).forEach(([name, value]) => element.setAttribute(name, value));
+  if (text !== undefined) element.textContent = text;
+  return element;
+}
+
+// Round steps for the axis, such as 0, 50K, 100K
+function niceStep(highest) {
+  const rough = highest / 4;
+  const power = Math.pow(10, Math.floor(Math.log10(rough)));
+  return [1, 2, 2.5, 5, 10].map((times) => times * power).find((step) => step >= rough);
+}
+
+function drawChart() {
+  const box = byId("sim-chart");
+  const width = box.clientWidth;
+  if (!chartData || width === 0) return; // hidden: drawn when it becomes visible
+
+  const { labels, series } = chartData;
+  const height = 300;
+  const highest = Math.max(1, ...series.flatMap((line) => line.values));
+  const step = niceStep(highest);
+  const top = Math.ceil(highest / step) * step;
+  const last = labels.length - 1;
+
+  // Name each line at its end, if the ends are far enough apart
+  const edge = { left: 60, top: 12, bottom: 28 };
+  const y = (value) => edge.top + (1 - Math.max(0, value) / top) * (height - edge.top - edge.bottom);
+  const ends = series.map((line) => y(lastOf(line.values))).sort((a, b) => a - b);
+  const hasEndLabels = width > 600 && ends.every((end, index) => index === 0 || end - ends[index - 1] >= 16);
+  edge.right = hasEndLabels ? 92 : 12;
+  const x = (index) => edge.left + (index / last) * (width - edge.left - edge.right);
+
+  const svg = makeSvg("svg", {
+    width, height, viewBox: `0 0 ${width} ${height}`, role: "img", tabindex: 0,
+    "aria-label": `Line chart. ${series.map((line) => `${line.name}: ${money.format(lastOf(line.values))}`).join(", ")} by ${labels[last]}. Use the arrow keys to read each year.`
+  });
+
+  for (let value = 0; value <= top + step / 2; value += step) {
+    svg.append(
+      makeSvg("line", { x1: edge.left, x2: width - edge.right, y1: y(value), y2: y(value), class: "grid" }),
+      makeSvg("text", { x: edge.left - 8, y: y(value) + 4, "text-anchor": "end" }, shortMoney.format(value))
+    );
+  }
+  const labelEvery = Math.ceil(labels.length / Math.max(2, Math.floor((width - edge.left - edge.right) / 56)));
+  labels.forEach((label, index) => {
+    if (index % labelEvery === 0) svg.append(makeSvg("text", { x: x(index), y: height - 8, "text-anchor": "middle" }, label));
+  });
+
+  const pathOf = (values) => values.map((value, index) => `${index === 0 ? "M" : "L"}${x(index).toFixed(1)},${y(value).toFixed(1)}`).join("");
+  svg.append(makeSvg("path", { d: `${pathOf(series[0].values)}L${x(last)},${y(0)}L${x(0)},${y(0)}Z`, fill: series[0].colour, "fill-opacity": 0.1 }));
+  series.forEach((line) => {
+    svg.append(makeSvg("path", { d: pathOf(line.values), class: "line", stroke: line.colour }));
+    if (hasEndLabels) svg.append(makeSvg("text", { x: x(last) + 10, y: y(lastOf(line.values)) + 4 }, line.short));
+  });
+
+  // Tooltip: a vertical line, a dot on each line, and a box with the amounts
+  const pointer = makeSvg("g", { visibility: "hidden" });
+  const pointerLine = makeSvg("line", { y1: edge.top, y2: height - edge.bottom, class: "pointer" });
+  const dots = series.map((line) => makeSvg("circle", { r: 5, class: "dot", fill: line.colour }));
+  pointer.append(pointerLine, ...dots);
+  svg.append(pointer);
+  const tooltip = makeElement("div", undefined, "tooltip");
+  tooltip.hidden = true;
+
+  let shown = last;
+  const showPoint = (index) => {
+    shown = Math.min(last, Math.max(0, index));
+    pointerLine.setAttribute("x1", x(shown));
+    pointerLine.setAttribute("x2", x(shown));
+    dots.forEach((dot, lineIndex) => {
+      dot.setAttribute("cx", x(shown));
+      dot.setAttribute("cy", y(series[lineIndex].values[shown]));
+    });
+    pointer.setAttribute("visibility", "visible");
+    tooltip.replaceChildren(makeElement("strong", labels[shown]), ...series.map((line) => {
+      const row = makeElement("div");
+      row.append(makeKey(line.colour), `${line.name}: `, makeElement("strong", money.format(line.values[shown])));
+      return row;
+    }));
+    tooltip.hidden = false;
+    // Put the box beside the line, on the side with more space
+    const left = x(shown) < width / 2 ? x(shown) + 12 : x(shown) - tooltip.offsetWidth - 12;
+    tooltip.style.left = `${Math.min(Math.max(0, left), Math.max(0, width - tooltip.offsetWidth))}px`;
+  };
+  const hidePoint = () => {
+    pointer.setAttribute("visibility", "hidden");
+    tooltip.hidden = true;
+  };
+  const showNearest = (event) => {
+    const position = event.clientX - svg.getBoundingClientRect().left;
+    showPoint(Math.round(((position - edge.left) / (width - edge.left - edge.right)) * last));
+  };
+  svg.addEventListener("pointermove", showNearest);
+  svg.addEventListener("pointerdown", showNearest);
+  svg.addEventListener("pointerleave", hidePoint);
+  svg.addEventListener("focus", () => { if (svg.matches(":focus-visible")) showPoint(shown); });
+  svg.addEventListener("blur", hidePoint);
+  svg.addEventListener("keydown", (event) => {
+    const moves = { ArrowLeft: shown - 1, ArrowRight: shown + 1, Home: 0, End: last };
+    if (event.key === "Escape") hidePoint();
+    if (!(event.key in moves)) return;
+    event.preventDefault();
+    showPoint(moves[event.key]);
+  });
+
+  const legend = makeElement("div", undefined, "legend");
+  series.forEach((line) => {
+    const item = makeElement("span");
+    item.append(makeKey(line.colour), line.name);
+    legend.append(item);
+  });
+  box.replaceChildren(legend, svg, tooltip);
+}
+
+// A short coloured line that shows which chart line is meant
+function makeKey(colour) {
+  const key = makeElement("span", undefined, "key");
+  key.style.background = colour;
+  return key;
+}
+
+// ---------- Simulator & Ledger: saved scenarios and comparison ----------
+
+function showScenarios() {
+  const rows = ledger.dim_scenarios.map((item) => {
+    const scenario = completeScenario(item, ledger.dim_accounts);
+    const buttons = makeElement("div", undefined, "row-buttons");
+    const loadButton = makeButton("Load", () => {
+      fillSimulatorForm(scenario);
+      byId("sim-message").textContent = `Loaded "${item.name}".`;
+      showSimulator();
+    });
+    const copyButton = makeButton("Duplicate", () => {
+      ledger.dim_scenarios.push({ ...item, scenario_id: newId("dim_scenarios", "scn"), name: unusedScenarioName(`${item.name} (copy)`) });
+      byId("sim-message").textContent = "Scenario duplicated.";
+      saveLedger();
+    });
+    const deleteButton = makeButton("Delete", () => {
+      if (!window.confirm(`Delete the scenario "${item.name}"? This cannot be undone.`)) return;
+      ledger.dim_scenarios = ledger.dim_scenarios.filter((other) => other !== item);
+      byId("sim-message").textContent = "Scenario deleted.";
+      saveLedger();
+    }, "delete");
+    buttons.append(loadButton, copyButton, deleteButton);
+    return {
+      cells: [item.name, scenario.account_type, amountCell(money.format(item.monthly_pmt)), amountCell(String(item.years)),
+        amountCell(`${item.mer_pct.toFixed(2)}%`), buttons]
+    };
+  });
+  byId("sim-scenarios").replaceChildren(rows.length > 0
+    ? makeTable(["Name", "Account", amountHeading("Monthly"), amountHeading("Years"), amountHeading("MER"), ""], rows)
+    : makeElement("p", "No saved scenarios yet.", "hint"));
+
+  const options = [{ value: "", text: "Current settings" }, ...ledger.dim_scenarios.map((item) => ({ value: item.scenario_id, text: item.name }))];
+  refillSelect("compare-a", options);
+  refillSelect("compare-b", options);
+}
+
+function unusedScenarioName(name) {
+  let number = 2;
+  let result = name;
+  while (ledger.dim_scenarios.some((item) => item.name === result)) result = `${name} ${number++}`;
+  return result;
+}
+
+byId("sim-save").addEventListener("click", () => {
+  const scenario = readSimulatorForm();
+  const name = byId("sim-name").value.trim();
+  const message = byId("sim-message");
+  if (!name) {
+    message.textContent = "Type a name for the scenario first.";
+    byId("sim-name").focus();
+    return;
+  }
+  if (simulate(scenario).problems) {
+    message.textContent = "Fix the fields above before saving.";
+    return;
+  }
+  const existing = ledger.dim_scenarios.find((item) => item.name.toLowerCase() === name.toLowerCase());
+  if (existing && !window.confirm(`Replace the saved scenario "${existing.name}"?`)) return;
+  const record = { ...scenario, scenario_id: existing ? existing.scenario_id : newId("dim_scenarios", "scn"), name };
+  if (existing) ledger.dim_scenarios = ledger.dim_scenarios.map((item) => (item === existing ? record : item));
+  else ledger.dim_scenarios.push(record);
+  message.textContent = existing ? `Updated "${name}".` : `Saved "${name}".`;
+  saveLedger();
+});
+
+function showComparison() {
+  const box = byId("compare-result");
+  if (byId("compare-a").value === byId("compare-b").value) {
+    box.replaceChildren(makeElement("p", "Choose two different scenarios to compare them.", "hint"));
+    return;
+  }
+  const sides = ["compare-a", "compare-b"].map((id) => {
+    const saved = findById("dim_scenarios", byId(id).value);
+    const scenario = saved ? completeScenario(saved, ledger.dim_accounts) : readSimulatorForm();
+    return { name: saved ? saved.name : "Current settings", scenario, ...simulate(scenario) };
+  });
+  const broken = sides.find((side) => side.problems);
+  if (broken) {
+    showProblems(box, `"${broken.name}" cannot be calculated:`, broken.problems);
+    return;
+  }
+
+  const [a, b] = sides;
+  const settings = (label, show) => ({ cells: [label, ...sides.map((side) => amountCell(show(side.scenario))), amountCell("")] });
+  const results = (label, find) => {
+    const difference = find(b) - find(a);
+    return { cells: [label, amountCell(money.format(find(a))), amountCell(money.format(find(b))),
+      amountCell(`${difference > 0 ? "+" : ""}${money.format(difference)}`)] };
+  };
+  box.replaceChildren(
+    makeTable(["", amountHeading(a.name), amountHeading(b.name), amountHeading("Difference")], [
+      settings("Account", (item) => item.account_type),
+      settings("Monthly contribution", (item) => money.format(item.monthly_pmt)),
+      settings("Time horizon", (item) => `${item.years} years`),
+      settings("Return / MER", (item) => `${item.nominal_return_pct}% / ${item.mer_pct}%`),
+      results("Total contributed", (side) => lastOf(side.result.yearly).totalContributed),
+      results("Nominal future value", (side) => lastOf(side.result.yearly).totalNominalFV),
+      results("Real value (today's $)", (side) => lastOf(side.result.yearly).totalRealFV),
+      results("Total MER fee drag", (side) => lastOf(side.result.yearly).cumulativeMerDrag),
+      results("Overflow amount", (side) => side.result.overflowTotal)
+    ])
+  );
+  if (a.scenario.account_type !== b.scenario.account_type) {
+    box.append(makeElement("p", "These accounts are taxed differently, and taxes are not included. RRSP and FHSA contributions can lower your tax now, but RRSP withdrawals are taxed later.", "hint"));
+  }
+}
+
+// ---------- Simulator & Ledger: showing everything ----------
+
+function showLedger() {
+  refillSelect("sim-account", [{ value: "", text: "Custom" }, ...ledger.dim_accounts.map((item) => ({ value: item.account_id, text: item.name }))]);
+  refillSelect("sim-product", [{ value: "", text: "None" }, ...ledger.dim_products.map((item) => ({ value: item.product_id, text: productLabel(item) }))]);
+  byId("ledger-sample").hidden = !isLedgerEmpty();
+  byId("ledger-remove-sample").hidden = !Object.entries(LEDGER_IDS).some(([table, idName]) => ledger[table].some((item) => isSample(item[idName])));
+  showAccountsAndProducts();
+  showScenarios();
+  showSimulator();
+}
+
+byId("ledger-sample").addEventListener("click", () => {
+  ledger = { ...sampleLedger(), dim_tax_rules: ledger.dim_tax_rules };
+  byId("ledger-message").textContent = "Sample data loaded. The numbers are invented.";
+  showLedger(); // fills the lists, so the form can use them
+  fillSimulatorForm(completeScenario(ledger.dim_scenarios[2], ledger.dim_accounts));
+  byId("compare-a").value = "sample_scn_etf";
+  byId("compare-b").value = "sample_scn_fund";
+  saveLedger();
+});
+
+byId("ledger-remove-sample").addEventListener("click", () => {
+  if (!window.confirm("Remove all the sample data? Your own items stay.")) return;
+  removeSampleData();
+  byId("ledger-message").textContent = "Sample data removed.";
+  saveLedger();
+});
+
+// The two tabs
+["simulator", "accounts"].forEach((name, index, names) => {
+  byId(`tab-${name}`).addEventListener("click", () => {
+    names.forEach((other) => {
+      byId(`tab-${other}`).setAttribute("aria-pressed", other === name);
+      byId(`panel-${other}`).hidden = other !== name;
+    });
+  });
+});
+
+// Changing any field updates the results right away
+byId("sim-form").addEventListener("submit", (event) => event.preventDefault());
+byId("sim-form").addEventListener("input", (event) => {
+  if (event.target.id === "sim-product") {
+    const product = findById("dim_products", byId("sim-product").value);
+    if (product) byId("sim-mer").value = product.mer_pct;
+  }
+  showSimulator();
+});
+["compare-a", "compare-b"].forEach((id) => byId(id).addEventListener("input", showComparison));
+
+byId("sim-type").replaceChildren(...ACCOUNT_TYPES.map((type) => new Option(type, type)));
+byId("sim-start").value = defaultStartYear();
+if (goals && Number.isFinite(goals.inflationRate)) byId("sim-inflation").value = goals.inflationRate;
+showLedger();
+
+// Redraw the chart when its width changes, or when it becomes visible
+let chartWidth = 0;
+new ResizeObserver(() => {
+  const width = byId("sim-chart").clientWidth;
+  if (width === chartWidth) return;
+  chartWidth = width;
+  drawChart();
+}).observe(byId("sim-chart"));
+
+// ---------- Backup and restore ----------
+//
+// Everything is saved in this browser only, so a backup file is the way to keep
+// a copy, or to move your data to another device (see specs/004/spec.md).
+
+const LAST_UPDATE_KEY = "cfw_last_update";
+const BACKUP_KEYS = [ENTRIES_KEY, GOALS_KEY, INSIGHTS_KEY, LEDGER_KEY];
+
+const ENTRY_FIELDS = {
+  "id": (value) => (typeof value === "string" || Number.isFinite(value) ? "" : "is missing"),
+  "date": "date",
+  "product": "text",
+  "amount": "number",
+  "previousBalance": optional("number")
+};
+const GOALS_FIELDS = {
+  "currentAge": "number",
+  "retirementAge": "number",
+  "targetAmount": "number",
+  "inflationRate": "number"
+};
+
+// Check the value saved under one key. Returns a list of problems.
+function checkSavedValue(key, value) {
+  if (key === ENTRIES_KEY) {
+    if (!Array.isArray(value)) return ["The entries are not a list."];
+    return value.flatMap((entry, index) => checkFields(entry, ENTRY_FIELDS, `Entry ${index + 1}: `));
+  }
+  if (key === GOALS_KEY) return checkFields(value, GOALS_FIELDS, "Goals: ");
+  if (key === INSIGHTS_KEY) return checkInsights(value).map((problem) => `Insights: ${problem}`);
+  if (typeof value !== "object" || value === null) return ["The ledger is not valid."];
+  return checkStore(value).map((problem) => `Ledger: ${problem}`);
+}
+
+// Give the user a file. Phones get the share sheet, which can save to Files or iCloud.
+async function giveFile(name, data) {
+  const file = new File([JSON.stringify(data, null, 2)], name, { type: "application/json" });
+  const isPhone = window.matchMedia("(pointer: coarse)").matches;
+  if (isPhone && navigator.canShare && navigator.canShare({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file] });
+      return true;
+    } catch (error) {
+      if (error.name === "AbortError") return false; // the user closed the share sheet
+    }
+  }
+  const link = makeElement("a");
+  link.href = URL.createObjectURL(file);
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  return true;
+}
+
+byId("backup-save").addEventListener("click", async () => {
+  const data = {};
+  BACKUP_KEYS.forEach((key) => {
+    const value = load(key, null);
+    if (value !== null) data[key] = value;
+  });
+  if (Object.keys(data).length === 0) {
+    byId("backup-message").textContent = "There is nothing to back up yet.";
+    return;
+  }
+  const isGiven = await giveFile(`finance-wizard-backup-${todayLocal()}.json`,
+    { app: "canadian-finance-wizard", backupVersion: 1, savedOn: todayLocal(), data });
+  byId("backup-message").textContent = isGiven
+    ? "Backup created. It contains your financial data, so keep it private."
+    : "Backup cancelled.";
+});
+
+// Turn the text of a backup file into { data, problems }
+function readBackup(text) {
+  let backup;
+  try {
+    backup = JSON.parse(text.replace(/^\uFEFF/, ""));
+  } catch (error) {
+    return { problems: ["This is not a valid backup file."] };
+  }
+  const data = backup && backup.app === "canadian-finance-wizard" ? backup.data : null;
+  const keys = data && typeof data === "object" ? BACKUP_KEYS.filter((key) => key in data) : [];
+  if (keys.length === 0) return { problems: ["This file is not a Finance Wizard backup."] };
+  return { data, problems: keys.flatMap((key) => checkSavedValue(key, data[key])) };
+}
+
+byId("backup-file").addEventListener("change", async () => {
+  const input = byId("backup-file");
+  const file = input.files[0];
+  const message = byId("backup-message");
+  if (!file) return;
+  let result;
+  try {
+    result = readBackup(await file.text());
+  } catch (error) {
+    result = { problems: ["This file could not be read."] };
+  }
+  input.value = ""; // so the same file can be chosen again
+  if (result.problems.length > 0) {
+    showProblems(message, "Nothing was restored:", result.problems);
+    return;
+  }
+  if (!window.confirm("Replace everything saved in this browser with this backup? This cannot be undone.")) return;
+
+  const before = BACKUP_KEYS.map((key) => [key, localStorage.getItem(key)]);
+  try {
+    BACKUP_KEYS.forEach((key) => {
+      if (key in result.data) save(key, result.data[key]);
+      else localStorage.removeItem(key);
+    });
+  } catch (error) {
+    // For example, the browser is out of space: put the old data back
+    before.forEach(([key, text]) => (text === null ? localStorage.removeItem(key) : localStorage.setItem(key, text)));
+    message.textContent = "The backup could not be saved in this browser. Your data was not changed.";
+    return;
+  }
+  location.reload();
+});
+
+// ---------- Update button ----------
+//
+// Reads the saved data again, runs every calculation and redraws every result.
+// If anything fails, the last good results stay on screen.
+
+const UPDATE_WAIT = 8000; // stop waiting for the insights file after 8 seconds
+let isUpdating = false;
+
+// Every part of the page that shows results
+const RESULT_IDS = [
+  "opportunities", "tax-facts-note", "performance", "peaks", "history", "macro-heading", "macro-content",
+  "ledger-tables", "sim-account", "sim-product", "sim-summary", "sim-chart", "sim-table", "sim-notes",
+  "sim-problems", "sim-scenarios", "compare-a", "compare-b", "compare-result"
+];
+
+// Remember what is on screen. Returns a function that puts it back.
+function rememberResults() {
+  const parts = RESULT_IDS.map((id) => ({ element: byId(id), children: [...byId(id).childNodes], value: byId(id).value }));
+  const isHidden = byId("sim-results").hidden;
+  const data = { entries, goals, insights, ledger, chartData };
+  return () => {
+    ({ entries, goals, insights, ledger, chartData } = data);
+    parts.forEach(({ element, children, value }) => {
+      element.replaceChildren(...children);
+      if (value !== undefined) element.value = value;
+    });
+    byId("sim-results").hidden = isHidden;
+  };
+}
+
+// Read one saved key again, and stop with a clear message if it is damaged
+function readSavedAgain(key, name, current) {
+  const text = localStorage.getItem(key);
+  if (text === null) return current; // never saved
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch (error) {
+    throw new Error(`Your saved ${name} could not be read.`);
+  }
+  if (value === null) return null;
+  const problems = checkSavedValue(key, value);
+  if (problems.length > 0) throw new Error(`Your saved ${name} have a problem. ${problems[0]}`);
+  return value;
+}
+
+function readAllSavedData() {
+  if (entries.length > 0 && localStorage.getItem(ENTRIES_KEY) === null) {
+    throw new Error("Your saved entries are missing from this browser.");
+  }
+  entries = readSavedAgain(ENTRIES_KEY, "entries", entries) ?? [];
+  goals = readSavedAgain(GOALS_KEY, "goals", goals);
+  if (!insightsAreSample) insights = readSavedAgain(INSIGHTS_KEY, "insights", insights);
+  const savedLedger = readSavedAgain(LEDGER_KEY, "ledger items", ledger) ?? emptyLedger();
+  ledger = { ...savedLedger, dim_tax_rules: addMissingRules(savedLedger.dim_tax_rules) };
+}
+
+function showLastUpdate() {
+  const time = load(LAST_UPDATE_KEY, null);
+  byId("update-time").textContent = Number.isFinite(time)
+    ? `Last updated: ${new Date(time).toLocaleString("en-CA", { dateStyle: "medium", timeStyle: "short" })}`
+    : "Not updated yet";
+}
+
+function showUpdating(isBusy) {
+  isUpdating = isBusy;
+  byId("update-button").disabled = isBusy;
+  byId("update-button").classList.toggle("busy", isBusy);
+  byId("update-label").textContent = isBusy ? "Updating…" : "Update";
+}
+
+async function updateEverything() {
+  if (isUpdating) return; // already working
+  const message = byId("update-message");
+  showUpdating(true);
+  message.className = "message";
+  message.textContent = "";
+
+  let undo = null;
+  try {
+    // A short wait lets the browser draw the spinner before the calculations
+    const [note] = await Promise.all([fetchInsights(), new Promise((resolve) => setTimeout(resolve, 400))]);
+
+    undo = rememberResults();
+    readAllSavedData();
+    byId("entry-date").max = todayLocal(); // the page may have been open since yesterday
+    showEverything();
+    showInsights();
+    showLedger();
+    save(LAST_UPDATE_KEY, Date.now());
+
+    showLastUpdate();
+    message.classList.add("good");
+    message.textContent = `✅ Everything is up to date.${note ? ` ${note}` : ""}`;
+  } catch (error) {
+    if (undo) undo();
+    message.classList.add("bad");
+    message.textContent = `⚠ The update failed: ${error.message} The last good results are still shown.`;
+  } finally {
+    showUpdating(false);
+  }
+}
+
+byId("update-button").addEventListener("click", updateEverything);
+showLastUpdate();
+
+// ---------- Website and iPhone app ----------
+
+// Only on the website: work offline, and ask the browser not to clear the saved data
+if (/^https?:$/.test(location.protocol)) {
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {}); // the app also works without it
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+}
+
+// ---------- Start the app ----------
+
+byId("entry-date").value = todayLocal();
+byId("entry-date").max = todayLocal(); // no future dates
+byId("flame-hint").textContent =
+  `🔥 marks contributions of ${money.format(SIGNIFICANT_AMOUNT)} or more.`;
+
+// Fill the goals form with what was saved last time
+if (goals) {
+  byId("current-age").value = goals.currentAge;
+  byId("retirement-age").value = goals.retirementAge;
+  byId("target-amount").value = goals.targetAmount;
+  byId("inflation-rate").value = goals.inflationRate;
+}
+
+showEverything();
+fetchInsights();

@@ -1,0 +1,85 @@
+{
+  "generatedAt": "2026-12-30",
+  "asOfLabel": "November 2026",
+  "overallSignal": "Balanced",
+  "metrics": {
+    "bocPolicyRate": {
+      "value": "2.75%",
+      "trend": "up",
+      "nextDecisionDate": "2027-01-27",
+      "t4Impact": "Raised from 2.50% on December 9, 2026, the second increase in a row. Variable-rate mortgages and lines of credit cost more. Savings rates may improve a little."
+    },
+    "headlineCPI": {
+      "value": "2.4%",
+      "trend": "down",
+      "shelterNote": "Down from 3.1% in October, mainly because of gasoline. Shelter and rent are both up 1.4% and groceries 1.5% from a year ago, but grocery prices are 33% higher than in November 2020."
+    },
+    "realWageSignal": {
+      "status": "Keeping Pace",
+      "note": "Average hourly wages rose 2.4% from a year ago in November, the same as CPI. In October, wages rose 2.2% while CPI rose 3.1%, so one better month does not make up lost ground."
+    }
+  },
+  "keySignals": [
+    {
+      "category": "Affordability",
+      "headline": "Wages matched inflation in November after trailing it in October",
+      "impactLevel": "Medium",
+      "t4Decision": "Compare your last raise with 2.4%. If it was lower, your pay buys less than a year ago, so review your budget before adding new fixed costs.",
+      "sourceName": "Statistics Canada, Labour Force Survey",
+      "sourceUrl": "https://www150.statcan.gc.ca/n1/daily-quotidien/261204/dq261204a-eng.htm"
+    },
+    {
+      "category": "Macro",
+      "headline": "Bank of Canada raised its policy rate to 2.75%",
+      "impactLevel": "High",
+      "t4Decision": "If you have a variable-rate mortgage, a line of credit or a renewal in 2027, work out your payment at a rate one percentage point higher.",
+      "sourceName": "Bank of Canada",
+      "sourceUrl": "https://www.bankofcanada.ca/2026/12/fad-press-release-2026-12-09/"
+    },
+    {
+      "category": "Labour",
+      "headline": "Unemployment fell to 6.4%, but mainly because fewer people looked for work",
+      "impactLevel": "Medium",
+      "t4Decision": "Do not count on finding a new job quickly. Check how many months your savings would cover.",
+      "sourceName": "Statistics Canada, Labour Force Survey",
+      "sourceUrl": "https://www150.statcan.gc.ca/n1/daily-quotidien/261204/dq261204a-eng.htm"
+    },
+    {
+      "category": "Labour",
+      "headline": "U.S. threat of 50% tariffs on Canadian vehicles, auto parts and steel from January 1",
+      "impactLevel": "High",
+      "t4Decision": "If your employer depends on autos, steel or other U.S. exports, aim for the higher end of three to six months of expenses. As of December 15, no official action had been taken.",
+      "sourceName": "CBC News",
+      "sourceUrl": "https://www.cbc.ca/news/politics/carney-trade-deal-trump-autos-9.7462175"
+    },
+    {
+      "category": "Stock Market",
+      "headline": "S&P/TSX composite fell 214.29 points to 35,318.87 on December 30",
+      "impactLevel": "Low",
+      "t4Decision": "One day is not a reason to change a long-term plan. Keep money you need within a few years out of stocks.",
+      "sourceName": "BNN Bloomberg",
+      "sourceUrl": "https://www.bnnbloomberg.ca/markets/tsx/2026/12/30/sptsx-composite-index-drops-in-wednesday-trading-us-markets-also-down/"
+    }
+  ],
+  "recommendedActions": [
+    {
+      "priority": 1,
+      "action": "Check that you have three to six months of essential expenses in savings. Aim higher if your job depends on U.S. exports.",
+      "account": "Emergency Fund",
+      "reason": "Hiring has been soft and the tariff threat is dated January 1."
+    },
+    {
+      "priority": 2,
+      "action": "Ask payroll whether you receive your full employer match, and set your 2027 contribution to reach it.",
+      "account": "RRSP",
+      "reason": "A match is extra pay. The RRSP deadline for the 2026 tax year is March 1, 2027."
+    },
+    {
+      "priority": 3,
+      "action": "If you qualify as a first-time buyer and have an FHSA with room, decide by December 31 whether to contribute for 2026.",
+      "account": "FHSA",
+      "reason": "Contributions must be made by December 31, 2026 to be deducted on your 2026 return. The extra RRSP time does not apply."
+    }
+  ],
+  "disclaimer": "Educational research summary only; not licensed financial advice."
+}

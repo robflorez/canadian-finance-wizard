@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="en-CA">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Canadian Finance Wizard</title>
+  <meta name="description" content="Log Canadian savings and investments, compare them with inflation, and simulate their growth.">
+  <!-- Data may only be requested from this site, so nothing can be sent elsewhere -->
+  <meta http-equiv="Content-Security-Policy" content="connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <link rel="stylesheet" href="styles.css">
+
+  <!-- For the website, and for adding the app to an iPhone's Home Screen -->
+  <meta name="theme-color" content="#38205f">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Finance Wizard">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+</head>
+<body>
+  <header>
+    <h1>Canadian Finance Wizard</h1>
+    <p>Log your savings and investments, and see how they are doing. All amounts are in CAD.</p>
+  </header>
+
+  <!-- Runs every calculation again. Stays visible while scrolling. -->
+  <div class="update-bar">
+    <button type="button" id="update-button"><span class="spinner" aria-hidden="true"></span><span id="update-label">Update</span></button>
+    <div>
+      <div id="update-time"></div>
+      <div id="update-message" class="message" role="status"></div>
+    </div>
+  </div>
+
+  <main>
+    <!-- Retirement profile and goals -->
+    <section class="card">
+      <h2>Retirement profile and goals</h2>
+      <form id="goal-form">
+        <label>Current age
+          <input type="number" id="current-age" min="16" max="100" step="1" required>
+        </label>
+        <label>Target retirement age
+          <input type="number" id="retirement-age" min="17" max="110" step="1" required>
+        </label>
+        <label>Target retirement amount ($)
+          <input type="number" id="target-amount" min="1" step="0.01" required>
+        </label>
+        <label>Annual inflation rate (%)
+          <input type="number" id="inflation-rate" min="-10" max="50" step="0.01" required>
+          <small>Enter the latest CPI rate from Statistics Canada or the Bank of Canada.</small>
+        </label>
+        <button type="submit">Save goals</button>
+        <p class="message" id="goal-message" role="status"></p>
+      </form>
+    </section>
+
+    <!-- New contribution -->
+    <section class="card">
+      <h2>Add a contribution</h2>
+      <form id="entry-form">
+        <label>Date
+          <input type="date" id="entry-date" min="1950-01-01" required>
+        </label>
+        <label>Product
+          <select id="entry-product" required>
+            <option value="Chequing">Chequing</option>
+            <option value="Savings">Savings</option>
+            <option value="RRSP">RRSP</option>
+            <option value="TFSA">TFSA</option>
+            <option value="FHSA">FHSA</option>
+            <option value="GIC">GIC</option>
+            <option value="custom">Other (custom label)</option>
+          </select>
+        </label>
+        <label id="custom-label" hidden>Custom label
+          <input type="text" id="custom-product" maxlength="40">
+        </label>
+        <label>Amount added ($)
+          <input type="number" id="entry-amount" min="0.01" step="0.01" required>
+        </label>
+        <label>Previous balance ($, optional)
+          <input type="number" id="entry-balance" min="0" step="0.01">
+          <small>What the account was worth just <em>before</em> this contribution. This is how growth is measured.</small>
+        </label>
+        <button type="submit">Add entry</button>
+        <p class="message" id="entry-message" role="status"></p>
+      </form>
+    </section>
+
+    <!-- Import a statement or screenshot -->
+    <section class="card import">
+      <h2>Import a statement or screenshot</h2>
+      <p class="hint">Your files are read on this computer and are never sent anywhere. You check everything before it is saved.</p>
+      <form id="import-form">
+        <label>CSV or PDF statement
+          <input type="file" id="import-file" accept=".csv,.txt,.pdf,.xls,.xlsx,image/*">
+        </label>
+        <label>Or paste text
+          <textarea id="import-text" rows="5"></textarea>
+          <small>For a screenshot: open it in Preview, select the text in the picture, copy it, and paste it here. You can also paste cells from Excel.</small>
+        </label>
+        <button type="submit">Read text</button>
+        <p class="message" id="import-message" role="status"></p>
+      </form>
+
+      <!-- Filled in by app.js once something has been read -->
+      <form id="review-form" hidden>
+        <h3>Check before saving</h3>
+        <p class="hint">
+          Money out has a minus sign. An amount of 0 records only a balance.
+          Keep withdrawals ticked, or that spending will look like a loss.
+        </p>
+        <label>Product for all rows
+          <input type="text" id="import-product" list="product-names" maxlength="40">
+        </label>
+        <datalist id="product-names"></datalist>
+        <div id="review-rows"></div>
+        <p class="message" id="review-message" role="status"></p>
+        <button type="submit">Save ticked rows</button>
+        <button type="button" id="import-cancel" class="secondary">Cancel</button>
+      </form>
+    </section>
+
+    <!-- Economic insights made by the canadian-macro-affordability skill -->
+    <section class="card wide">
+      <details class="macro" open>
+        <summary><h2>Macro &amp; Affordability</h2></summary>
+        <div class="macro-bar">
+          <div id="macro-heading"></div>
+          <button type="button" id="macro-open">Import Insights</button>
+        </div>
+        <p class="message" id="macro-message" role="status"></p>
+        <div id="macro-content"></div>
+      </details>
+    </section>
+
+    <!-- Accounts, products and savings simulations. The math is in simulator.js. -->
+    <section class="card wide">
+      <details class="macro" open>
+        <summary><h2>Simulator &amp; Ledger</h2></summary>
+        <div class="macro-bar">
+          <div class="pills">
+            <button type="button" id="tab-simulator" aria-pressed="true">PV / FV Simulator</button>
+            <button type="button" id="tab-accounts" aria-pressed="false">Accounts &amp; Products</button>
+          </div>
+          <div class="macro-buttons">
+            <button type="button" id="ledger-sample" class="small">Load Sample Data</button>
+            <button type="button" id="ledger-remove-sample" class="secondary small">Remove sample data</button>
+            <button type="button" id="rules-open" class="secondary small">Tax Rules</button>
+            <button type="button" id="ledger-import" class="secondary small">Import store.json / Scenario JSON</button>
+            <button type="button" id="ledger-export" class="secondary small">Export store.json</button>
+          </div>
+        </div>
+        <p class="message" id="ledger-message" role="status"></p>
+
+        <div id="panel-simulator">
+          <form id="sim-form" class="sim-fields" novalidate>
+            <label>Account
+              <select id="sim-account"></select>
+              <small id="sim-account-hint"></small>
+            </label>
+            <label id="sim-type-label">Account type
+              <select id="sim-type"></select>
+            </label>
+            <label id="sim-room-label">Carryforward room ($)
+              <input type="number" id="sim-room" value="0" min="0" step="any">
+              <small>Unused room from earlier years, without the first year's new room.</small>
+            </label>
+            <label>Product
+              <select id="sim-product"></select>
+            </label>
+            <label>MER (%)
+              <input type="number" id="sim-mer" value="0.2" min="0" max="20" step="any">
+            </label>
+            <label>Starting balance, PV ($)
+              <input type="number" id="sim-pv" value="10000" min="0" max="1000000000" step="any">
+            </label>
+            <label>Monthly contribution, PMT ($)
+              <input type="number" id="sim-pmt" value="500" min="0" max="10000000" step="any">
+            </label>
+            <label>Time horizon (years)
+              <input type="number" id="sim-years" value="20" min="1" max="60" step="1">
+            </label>
+            <label>Nominal annual return (%)
+              <input type="number" id="sim-return" value="7" min="-50" max="50" step="any">
+              <small>Before fees and inflation.</small>
+            </label>
+            <label>Inflation (%)
+              <input type="number" id="sim-inflation" value="2.5" min="-10" max="50" step="any">
+            </label>
+            <label>First year
+              <input type="number" id="sim-start" value="" min="2009" max="2100" step="1">
+            </label>
+            <label class="check">
+              <input type="checkbox" id="sim-enforce" checked>
+              Enforce CRA Room Limits &amp; Auto-Overflow
+            </label>
+          </form>
+          <div id="sim-problems" role="status"></div>
+
+          <div id="sim-results">
+            <div id="sim-summary" class="macro-grid five"></div>
+            <h3>Growth over time</h3>
+            <div id="sim-chart" class="chart"></div>
+            <div id="sim-notes"></div>
+            <details class="opportunity">
+              <summary>Year-by-year breakdown</summary>
+              <div id="sim-table"></div>
+            </details>
+          </div>
+
+          <h3>Saved scenarios</h3>
+          <div class="save-bar">
+            <label>Scenario name
+              <input type="text" id="sim-name" maxlength="60">
+            </label>
+            <button type="button" id="sim-save">Save Scenario</button>
+          </div>
+          <p class="message" id="sim-message" role="status"></p>
+          <div id="sim-scenarios"></div>
+
+          <h3>Compare 2 Scenarios</h3>
+          <div class="macro-grid two">
+            <label>First
+              <select id="compare-a"></select>
+            </label>
+            <label>Second
+              <select id="compare-b"></select>
+            </label>
+          </div>
+          <div id="compare-result"></div>
+        </div>
+
+        <div id="panel-accounts" hidden>
+          <div id="ledger-tables"></div>
+        </div>
+      </details>
+    </section>
+
+    <!-- Ideas for this month, quarter and year -->
+    <section class="card wide">
+      <h2>Opportunities</h2>
+      <p class="hint">
+        General education based on your entries, not personalized financial, tax or legal advice.
+        Check the details for your own situation before you act.
+      </p>
+      <p class="hint" id="tax-facts-note"></p>
+      <div id="opportunities"></div>
+    </section>
+
+    <!-- Performance compared with inflation -->
+    <section class="card wide">
+      <h2>Performance vs. inflation</h2>
+      <div id="performance"></div>
+    </section>
+
+    <!-- Best periods -->
+    <section class="card wide">
+      <h2>Peak saving and investing periods</h2>
+      <div id="peaks" class="peaks"></div>
+    </section>
+
+    <!-- History, newest first -->
+    <section class="card wide">
+      <h2>History</h2>
+      <p class="hint" id="flame-hint"></p>
+      <div id="history"></div>
+    </section>
+
+    <!-- Copy or move the saved data -->
+    <section class="card wide">
+      <h2>Backup</h2>
+      <p class="hint">
+        Your data is saved only in this browser, on this device. Make a backup regularly,
+        and use it to move your data to another device.
+      </p>
+      <div class="macro-buttons">
+        <button type="button" id="backup-save">Back up all data</button>
+        <label class="file-button">Restore a backup
+          <input type="file" id="backup-file" accept=".json,application/json">
+        </label>
+      </div>
+      <div class="message" id="backup-message" role="status"></div>
+    </section>
+  </main>
+
+  <!-- Window for importing insights. It stays closed until the button is clicked. -->
+  <dialog id="macro-dialog" aria-labelledby="macro-dialog-title">
+    <form id="macro-form">
+      <h2 id="macro-dialog-title">Import insights</h2>
+      <label>Choose macro-insights.json
+        <input type="file" id="macro-file" accept=".json">
+      </label>
+      <label>Or paste the JSON
+        <textarea id="macro-text" rows="8" spellcheck="false"></textarea>
+      </label>
+      <div id="macro-check" role="status"></div>
+      <div class="macro-buttons">
+        <button type="submit">Import</button>
+        <button type="button" id="macro-validate" class="secondary">Validate JSON</button>
+        <button type="button" id="macro-cancel" class="secondary">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Panel for adding or editing an account, product or transaction. Its fields are made by app.js. -->
+  <dialog id="drawer" class="drawer" aria-labelledby="drawer-title">
+    <form id="drawer-form" novalidate>
+      <h2 id="drawer-title">Add</h2>
+      <div id="drawer-fields"></div>
+      <div id="drawer-check" role="status"></div>
+      <div class="macro-buttons">
+        <button type="submit">Save</button>
+        <button type="button" id="drawer-cancel" class="secondary">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Contribution limits used by the simulator -->
+  <dialog id="rules-dialog" class="wide-dialog" aria-labelledby="rules-title">
+    <form id="rules-form">
+      <h2 id="rules-title">Tax Rules</h2>
+      <p class="hint">
+        CRA limits for each year. For an RRSP, enter your own yearly room if it is lower than the limit.
+        For a TFSA, the total cap is for information only.
+      </p>
+      <div id="rules-table"></div>
+      <div class="macro-buttons">
+        <button type="submit">Save</button>
+        <button type="button" id="rules-reset" class="secondary">Use CRA defaults</button>
+        <button type="button" id="rules-cancel" class="secondary">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Window for importing a ledger or scenarios -->
+  <dialog id="ledger-dialog" aria-labelledby="ledger-dialog-title">
+    <form id="ledger-form">
+      <h2 id="ledger-dialog-title">Import ledger or scenarios</h2>
+      <p class="hint">A full store.json replaces your ledger. A file with only scenarios adds them.</p>
+      <label>Choose a JSON file
+        <input type="file" id="ledger-file" accept=".json">
+      </label>
+      <label>Or paste the JSON
+        <textarea id="ledger-text" rows="8" spellcheck="false"></textarea>
+      </label>
+      <div id="ledger-check" role="status"></div>
+      <div class="macro-buttons">
+        <button type="submit">Import</button>
+        <button type="button" id="ledger-validate" class="secondary">Validate JSON</button>
+        <button type="button" id="ledger-cancel" class="secondary">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="simulator.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
