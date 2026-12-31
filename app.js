@@ -31,6 +31,7 @@ const USER_DATA_KEYS = [
   ENTRIES_KEY, GOALS_KEY, "cfw_macro_insights", "cfw_ledger_v1", "cfw_ledger_v1_damaged",
   "cfw_advice_v1", "cfw_profile_v1", "cfw_debts_v1", "cfw_account_details_v1", "cfw_last_update", "cfw_account",
   "cfw_yearly_target_v1",
+  "cfw_damaged_v1", // copies of damaged parts, as { key: text }
   "cfw_start_v1" // { province, targetAmount } typed when the user was created
 ];
 
@@ -451,10 +452,23 @@ const SAVE_PROBLEM = "Your last change was not saved. This browser has no space 
 // Set further down, once every kind of data is loaded. Puts back what was saved before.
 let undoUnsaved = null;
 
+// Saved parts that could not be read when the user was opened. Nothing is saved over them
+// or sent online until the person chooses what to do (see "Damaged data" below).
+const damagedKeys = new Set();
+const DAMAGED_PROBLEM = "Nothing was saved, because this part of your saved data is damaged. " +
+  "Use the message at the top of the page to fix it first.";
+
 // If the browser cannot save, the person is told and the screen goes back to the saved data.
 // The error also stops the code that called save(), so it never says "saved" by mistake.
 //   isQuiet: for things the app saves by itself, which need no message
 function save(key, value, isQuiet = false) {
+  if (damagedKeys.has(key)) {
+    if (!isQuiet) {
+      window.alert(DAMAGED_PROBLEM);
+      if (undoUnsaved) undoUnsaved();
+    }
+    throw new Error(DAMAGED_PROBLEM);
+  }
   const text = JSON.stringify(value);
   let isNew = false;
   try {
@@ -549,7 +563,7 @@ function oldestFirst() {
 
 // Group entries by product name, e.g. { TFSA: [...], RRSP: [...] }
 function groupByProduct(list = oldestFirst()) {
-  const groups = {};
+  const groups = Object.create(null); // an empty list of names, so a label such as "constructor" is safe
   list.forEach((entry) => {
     if (!groups[entry.product]) groups[entry.product] = [];
     groups[entry.product].push(entry);
@@ -572,27 +586,30 @@ function summariseProduct(list) {
 
   let balance = baseline;
   let added = 0;        // contributions made after the first entry
-  let lastMeasured = null; // date of the newest typed-in previous balance
+  let measured = null;  // the newest typed-in previous balance: { date, balance, count }
 
-  list.slice(1).forEach((entry) => {
+  list.slice(1).forEach((entry, index) => {
     if (entry.previousBalance !== null) {
       balance = entry.previousBalance;
-      lastMeasured = entry.date;
+      measured = { date: entry.date, balance, count: index }; // "count" deposits were made before it
     }
     balance += entry.amount;
     added += entry.amount;
   });
 
-  const summary = { baseline, added, newest: balance, growth: null, inflation: null };
+  const summary = { baseline, added, newest: balance, growth: null, inflation: null, gain: 0, invested: 0 };
 
   // Growth can only be measured if a later entry has a previous balance
   // on a later date than the first entry
-  const days = lastMeasured ? daysBetween(first.date, lastMeasured) : 0;
-  // Withdrawals can bring the money invested down to zero, and we cannot divide by that
-  if (days > 0 && baseline + added > 0) {
-    summary.growth = (balance - baseline - added) / (baseline + added) * 100;
+  const days = measured ? daysBetween(first.date, measured.date) : 0;
+  if (days > 0) {
+    // Each deposit counts for the part of the period it was in the account
+    const deposits = list.slice(1, 1 + measured.count)
+      .map((entry) => ({ amount: entry.amount, share: daysBetween(entry.date, measured.date) / days }));
+    // Growth is null when withdrawals leave nothing invested, because we cannot divide by that
+    Object.assign(summary, timedGrowth(baseline, measured.balance, deposits));
 
-    if (goals) {
+    if (goals && summary.growth !== null) {
       // Shrink (or stretch) the annual inflation rate to match the time period
       summary.inflation = (Math.pow(1 + goals.inflationRate / 100, days / 365) - 1) * 100;
     }
@@ -655,10 +672,9 @@ function showPerformance() {
     total.newest += summary.newest;
 
     if (summary.growth !== null) {
-      const invested = summary.baseline + summary.added;
-      measuredMoney += invested;
-      totalGain += invested * summary.growth / 100;
-      if (summary.inflation !== null) inflationGain += invested * summary.inflation / 100;
+      measuredMoney += summary.invested;
+      totalGain += summary.gain;
+      if (summary.inflation !== null) inflationGain += summary.invested * summary.inflation / 100;
     }
   });
 
@@ -868,7 +884,7 @@ function getOpportunityInfo() {
     year,
     month,
     facts,
-    balances: {},        // newest balance of each product
+    balances: Object.create(null), // newest balance of each product
     notMeasured: [],     // products without a growth result
     behindInflation: [], // products that are not beating inflation
     hasEntryThisMonth: entries.some((entry) => entry.amount > 0 && entry.date.slice(0, 7) === today.slice(0, 7))
@@ -5754,7 +5770,7 @@ function getMissingQuestions(plan) {
 // Read the answers. Returns { draft, count, problems }. With "canClear", an empty answer removes the old one.
 function readAnswers(questions, canClear) {
   const draft = {
-    details: Object.fromEntries(accountDetails.map((item) => [item.product, item])),
+    details: Object.assign(Object.create(null), Object.fromEntries(accountDetails.map((item) => [item.product, item]))),
     debts,
     profile: profile && JSON.parse(JSON.stringify(profile))
   };
@@ -6044,8 +6060,10 @@ function goalProgress(plan) {
   const road = getRoad(plan.today);
   const [low, middle, high] = [road.low, road.end, road.high].map((value) => wholeDollars.format(value));
   const { rate, years } = road;
+  const tax = road.afterTax < road.end ? ` After tax, that is about ${wholeDollars.format(road.afterTax)}.` : "";
+  const isShort = road.shortMonths > 0 ? " Your cash flow has short months, so you may not be able to put in this much." : "";
   return `At ${wholeDollars.format(road.monthly)} a month${road.changes ? " now, and with your future pay" : ""}, you could have about ${middle} in ${years} year${years === 1 ? "" : "s"}, in today's dollars ` +
-    `(${low} to ${high} if returns are ${rate - RETURN_RANGE}% or ${rate + RETURN_RANGE}% instead of ${rate}%). Your target is ${wholeDollars.format(goals.targetAmount)}.`;
+    `(${low} to ${high} if returns are ${rate - RETURN_RANGE}% or ${rate + RETURN_RANGE}% instead of ${rate}%).${tax}${isShort} Your target is ${wholeDollars.format(goals.targetAmount)}.`;
 }
 
 // ----- The road to the goal (see specs/014/spec.md) -----
@@ -6058,23 +6076,49 @@ function getRoad(today) {
   const startYear = Number(today.slice(0, 4));
   const years = Math.max(1, goals.retirementAge - goals.currentAge);
   const atWork = (picture.yours + picture.match.received) / 12;
-  // Nothing planned: use what was really saved lately
+  const accounts = getAccounts(today).filter((item) => item.type !== "Chequing");
+  const isTaxed = (type) => type === "RRSP" || type === "FHSA";
+
+  // New money grows like the largest account of its type. Without one, savings get a usual rate
+  // and the rest is invested (null).
+  const rateFor = (types) => {
+    const largest = highestRate(accounts.filter((item) => types.includes(item.type)), (item) => item.balance);
+    if (largest) return largest.rate;
+    return types.includes("Savings") ? usualRate("Savings", null) : null;
+  };
+  // Nothing planned: use what was really saved lately, in the same accounts
   const isRecent = toCents(picture.plannedMonthly + atWork) === 0;
-  const planned = isRecent ? getRecentSaving(today).monthly : picture.plannedMonthly;
+  const recent = getRecentSaving(today);
+  const flows = isRecent
+    ? accounts.map((item) => ({ monthly: Math.max(0, sumAmounts(recent.recent.filter((entry) => entry.product === item.name))), ratePct: item.rate, isTaxed: isTaxed(item.type) }))
+    : Object.entries(profile.planned).map(([type, monthly]) => ({ monthly, ratePct: rateFor(type === "Savings" ? ["Savings", "GIC"] : [type]), isTaxed: isTaxed(type) }));
+  const planned = isRecent ? recent.monthly : picture.plannedMonthly;
+  const flowTotal = flows.reduce((total, item) => total + item.monthly, 0);
+  // Every account keeps its own rate, and the monthly money is shared like the flows
+  const potsWith = (monthlyTotal) => [
+    ...accounts.map((item) => ({ balance: item.balance, monthly: 0, ratePct: item.rate, isTaxed: isTaxed(item.type) })),
+    ...(flowTotal > 0 ? flows.map((item) => ({ ...item, balance: 0, monthly: monthlyTotal * item.monthly / flowTotal })) : [])
+  ];
   const plan = {
-    opening: toCents(getAccounts(today).filter((item) => item.type !== "Chequing").reduce((total, item) => total + item.balance, 0)),
-    grossAnnual: income.grossAnnual, raisePct: income.raisePct, employer, planned,
+    opening: 0, planned: 0, pots: potsWith(planned),
+    grossAnnual: income.grossAnnual, raisePct: income.raisePct, employer,
     returnPct: assumptions.returnPct, inflationPct: goals.inflationRate, years, startYear,
     risesWithPay: future?.risesWithPay ?? true,
     steps: (future?.steps ?? []).filter((step) => step.year > startYear && step.year < startYear + years) // while still working
   };
   const endOf = (changes) => lastOf(goalPath({ ...plan, ...changes })).real;
   const path = goalPath(plan);
-  const end = lastOf(path).real;
+  const { real: end, taxedReal } = lastOf(path);
+  // The budget may not have room for the plan. Then show what is possible in the tightest month.
+  const gap = Math.max(0, ...picture.deficits.map((item) => -item.net));
+  const affordable = isRecent ? planned : Math.max(0, planned - gap);
   // What one more dollar a month is worth at the end tells how many are missing
-  const oneDollar = endOf({ opening: 0, planned: 1, employer: { offersMatch: false }, steps: plan.steps.map((step) => ({ ...step, employerAnnual: null })) });
+  const oneDollar = endOf({ pots: [], planned: 1, employer: { offersMatch: false }, steps: plan.steps.map((step) => ({ ...step, employerAnnual: null })) });
   return {
-    path, end, years, plan, isRecent,
+    path, end, years, plan, isRecent, accounts, affordable: toCents(affordable),
+    shortMonths: picture.deficits.length,
+    affordableEnd: affordable < planned ? endOf({ pots: potsWith(affordable) }) : end,
+    afterTax: toCents(end - retirementTax(taxedReal, income.province)),
     monthly: toCents(planned + (isRecent ? 0 : atWork)),
     rate: assumptions.returnPct,
     changes: plan.steps.length > 0 || plan.raisePct !== 0,
@@ -6100,11 +6144,20 @@ function showRoad() {
   const grid = makeElement("div", undefined, "macro-grid");
   grid.append(card("If your pay never changes", road.samePay, share(road.samePay)));
   if (road.changes) grid.append(card("With your future pay", end, share(end)));
+  if (road.afterTax < end) grid.append(card("After tax, about", road.afterTax, "RRSP, FHSA and workplace money is taxed when you take it out."));
 
   const isEnough = end >= target;
-  const answer = makeElement("p", isEnough
+  const isEnoughAfterTax = road.afterTax >= target;
+  const warning = road.shortMonths === 0 ? [] : [makeElement("p", `⚠ Your cash flow is short in ${road.shortMonths} of the next 36 months, so you may not be able to put in this much. ` +
+    (road.affordable < plan.pots.reduce((total, pot) => total + pot.monthly, 0)
+      ? `With the ${dollars(road.affordable)} a month your budget can pay, you could have about ${dollars(road.affordableEnd)}.` : "Fix the short months first."), "bad")];
+  const answer = makeElement("p", isEnough && road.shortMonths > 0
+    ? "The goal is reached only if you can really put in this much."
+    : isEnough && !isEnoughAfterTax
+    ? `⚠ You reach ${dollars(target)} before tax, but about ${dollars(road.afterTax)} would be left after tax. If your target is money to spend, you need more.`
+    : isEnough
     ? `✅ With these assumptions, you reach your goal by age ${goals.currentAge + years}.`
-    : `⚠ You could be ${dollars(target - end)} short. Putting in about ${dollars(road.extra)} more a month from now on would close the gap` +
+    : `⚠ You could be ${dollars(target - end)} short. Putting in about ${dollars(road.extra)} more a month in investments from now on would close the gap` +
       `${plan.risesWithPay && road.changes ? ", if it also rises with your pay" : ""}.`);
 
   // Today, the years with new pay, ten years from now, and the last year
@@ -6115,17 +6168,22 @@ function showRoad() {
     amountCell(item.pay === null ? "—" : dollars(item.pay)), amountCell(dollars(item.saved))
   ] }));
   const raise = `${plan.raisePct}% a year${plan.steps.length > 0 ? `, and your new pay or benefits in ${plan.steps.map((step) => step.year).join(", ")}` : ""}`;
+  const cash = road.accounts.filter((item) => item.rate !== null);
+  const unknown = road.accounts.filter((item) => item.kind === "unknown");
   const assumptions = makeElement("ul");
   [
     `You put in ${dollars(road.monthly)} a month now, ${road.isRecent ? "the average you saved in the last 90 days, because your profile has no plan" : "with what goes in at work and your employer's part"}.`,
     `Your pay changes by ${raise}.`,
     plan.risesWithPay ? "What you put in rises at the same rate as your pay." : "The dollars you put in stay the same when your pay rises.",
+    ...(cash.length > 0 ? [`Cash and GICs keep their own rate: ${cash.map((item) => `${item.name} ${rateText(item)}`).join(", ")}. New money in the same type of account does too.`] : []),
+    ...(unknown.length > 0 ? [`The app does not know what these hold, so it counts them as investments: ${unknown.map((item) => item.name).join(", ")}. Fill in the account details in Advice.`] : []),
+    ...(road.afterTax < end ? [`Tax on RRSP, FHSA and workplace money is spread over ${RETIREMENT_YEARS} years of retirement, at ${INCOME_TAX.year} rates. An FHSA used for a first home is not taxed. Refunds you get now are not included.`] : []),
     `Investments grow ${road.rate}% a year. With ${road.rate - RETURN_RANGE}% or ${road.rate + RETURN_RANGE}%, you would have ${dollars(road.low)} or ${dollars(road.high)}.`,
     `Prices rise ${plan.inflationPct}% a year. Final amounts are in today's dollars.`,
     "Contribution room, tax on growth and time without work are not included."
   ].forEach((text) => assumptions.appendChild(makeElement("li", text)));
 
-  box.replaceChildren(makeElement("h3", "The road to your goal"), grid, answer,
+  box.replaceChildren(makeElement("h3", "The road to your goal"), grid, ...warning, answer,
     makeTable(["Year", "Age", amountHeading("Balance after that year, in today's dollars"), amountHeading("Pay a year"), amountHeading("Put in that year")], rows),
     makeElement("h4", "What this assumes"), assumptions,
     makeButton("Change my future pay", () => goTo("profile", "p-examples")),
@@ -6608,7 +6666,8 @@ byId("backup-save").addEventListener("click", async () => {
   const isGiven = await giveFile(`finance-wizard-backup-${todayLocal()}.json`,
     makeBackup(data));
   byId("backup-message").textContent = isGiven
-    ? "Backup created for this user. It contains your financial data, so keep it private."
+    ? "Backup created for this user. It contains your financial data, so keep it private." +
+      (damagedKeys.size > 0 ? " ⚠ It does not include the damaged part." : "")
     : "Backup cancelled.";
 });
 
@@ -6659,6 +6718,87 @@ byId("backup-file").addEventListener("change", async () => {
   restart();
 });
 
+// ---------- Damaged data ----------
+//
+// Something saved can become unreadable, for example after a disk problem. The rest still opens,
+// and the damaged part is never replaced without asking (see specs/004/spec.md).
+
+const DAMAGED_KEY = "cfw_damaged_v1";
+const PART_NAMES = {
+  [ENTRIES_KEY]: "your entries", [GOALS_KEY]: "your retirement goals", [PROFILE_KEY]: "your profile",
+  [DEBTS_KEY]: "your debts", [DETAILS_KEY]: "your account details", [TARGET_KEY]: "your yearly target",
+  [LEDGER_KEY]: "your simulator and ledger"
+};
+
+function isDamaged(key) {
+  const text = readSaved(key);
+  if (text === null) return false;
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch (error) {
+    return true;
+  }
+  if (value === null) return false;
+  if (key === ENTRIES_KEY) return !Array.isArray(value); // one odd entry must not hide the others
+  if (key === GOALS_KEY || key === LEDGER_KEY) return typeof value !== "object"; // loadLedger checks the rest
+  return checkSavedValue(key, value).length > 0;
+}
+
+function findDamaged() {
+  damagedKeys.clear();
+  Object.keys(PART_NAMES).filter(isDamaged).forEach((key) => damagedKeys.add(key));
+}
+
+// Keep the damaged text aside, in case it can be repaired one day
+function keepDamagedCopy() {
+  if (damagedKeys.size === 0) return;
+  const copies = load(DAMAGED_KEY, {});
+  damagedKeys.forEach((key) => { copies[key] = readSaved(key); });
+  writeSaved(DAMAGED_KEY, JSON.stringify(copies));
+}
+
+function showDamaged() {
+  const box = byId("damaged");
+  box.hidden = damagedKeys.size === 0;
+  if (box.hidden) return;
+  const names = new Intl.ListFormat("en-CA").format([...damagedKeys].map((key) => PART_NAMES[key]));
+  const buttons = makeElement("div", undefined, "macro-buttons");
+  if (account && !account.needsSignIn) buttons.append(makeButton("Use my online copy", useOnlineCopy));
+  buttons.append(makeButton("Restore a backup", () => goTo("tools", "backup-save")), makeButton("Start this part again", startDamagedAgain));
+  box.replaceChildren(
+    makeElement("strong", `⚠ The app cannot read ${names}.`),
+    makeElement("p", "The damaged data is still saved, and nothing will replace it until you choose. Everything else works, but results that use this part are not complete."),
+    buttons, makeElement("p", "", "message"));
+}
+
+async function useOnlineCopy() {
+  const message = byId("damaged").querySelector(".message");
+  if (account.hasChanges && !window.confirm("Some changes on this device are not online yet. The online copy will replace them. Continue?")) return;
+  message.textContent = "One moment…";
+  try {
+    const online = await cloudLoad(session);
+    if (online.text === null) throw new Error("There is no online copy.");
+    useAccountData(online.text, online.version);
+  } catch (error) {
+    message.textContent = `⚠ ${error.message}`;
+  }
+}
+
+function startDamagedAgain() {
+  const online = account ? " Your next change will also replace the online copy, so try \"Use my online copy\" first." : "";
+  if (!window.confirm(`Start this part again, empty? A copy of the damaged data is kept in this browser.${online}`)) return;
+  try {
+    keepDamagedCopy();
+  } catch (error) {
+    window.alert("There is no space for the copy, so nothing was changed.");
+    return;
+  }
+  damagedKeys.forEach(removeSaved);
+  damagedKeys.clear();
+  restart();
+}
+
 // ---------- Accounts ----------
 //
 // See specs/005/spec.md. cloud.js talks to Firebase; this part decides when.
@@ -6700,6 +6840,11 @@ function hasLocalData() {
 function replaceSavedData(data) {
   const before = BACKUP_KEYS.map((key) => [key, readSaved(key)]);
   try {
+    keepDamagedCopy();
+  } catch (error) {
+    // No space for the copy. The good data is more important.
+  }
+  try {
     BACKUP_KEYS.forEach((key) => {
       if (key in data) writeSaved(key, JSON.stringify(data[key]));
       else removeSaved(key);
@@ -6708,6 +6853,8 @@ function replaceSavedData(data) {
     before.forEach(([key, text]) => (text === null ? removeSaved(key) : writeSaved(key, text)));
     throw new Error("This browser has no space left. Your data was not changed.");
   }
+  damagedKeys.clear();
+  showDamaged();
 }
 
 // Use the data that came from the account
@@ -6746,6 +6893,10 @@ function noteCloudProblem(error) {
 async function sendChanges() {
   clearTimeout(sendTimer);
   if (!session || account.needsSignIn || !account.hasChanges || isSending) return;
+  if (damagedKeys.size > 0) { // the online copy may be the only good one
+    showAccount(new Error("Nothing is sent online until the damaged data is fixed."));
+    return;
+  }
   if (account.dataVersion > BACKUP_VERSION) { // this copy of the app is too old to send
     showAccount(newerDataError());
     return;
@@ -6973,6 +7124,10 @@ async function startAccounts() {
   // Another tab of this browser changed something: use it here too
   window.addEventListener("storage", async (event) => {
     const changed = [ACCOUNT_KEY, ...BACKUP_KEYS].find((key) => event.key === storageKey(key));
+    if (damagedKeys.has(changed)) { // fixed in the other tab
+      restart();
+      return;
+    }
     if (changed) await readKeyAgain(changed);
     if (changed === ACCOUNT_KEY) {
       const other = load(ACCOUNT_KEY, null);
@@ -7334,7 +7489,7 @@ function rememberResults() {
 // Read one saved key again, and stop with a clear message if it is damaged
 function readSavedAgain(key, name, current) {
   const text = readSaved(key);
-  if (text === null) return current; // never saved
+  if (text === null || damagedKeys.has(key)) return current; // never saved, or damaged and left alone
   let value;
   try {
     value = JSON.parse(text);
@@ -7415,6 +7570,8 @@ async function updateEverything() {
 
     undo = rememberResults();
     await readVaultAgain();
+    [...damagedKeys].filter((key) => !isDamaged(key)).forEach((key) => damagedKeys.delete(key)); // fixed since then
+    showDamaged();
     readAllSavedData();
     byId("entry-date").max = todayLocal(); // the page may have been open since yesterday
     showEverything();
@@ -7423,6 +7580,7 @@ async function updateEverything() {
     save(LAST_UPDATE_KEY, Date.now(), true);
 
     showLastUpdate();
+    if (damagedKeys.size > 0) throw new Error("A part of your saved data could not be read. See the message at the top of the page.");
     message.classList.add("good");
     message.textContent = `✅ Everything is up to date.${note ? ` ${note}` : ""}`;
   } catch (error) {
@@ -7462,8 +7620,9 @@ function fillGoalsForm() {
 
 // Read the open user's data. Damaged parts count as empty, so the rest still opens.
 function loadEverything() {
-  entries = load(ENTRIES_KEY, []);
-  goals = load(GOALS_KEY, null);
+  findDamaged();
+  entries = damagedKeys.has(ENTRIES_KEY) ? [] : load(ENTRIES_KEY, []);
+  goals = damagedKeys.has(GOALS_KEY) ? null : load(GOALS_KEY, null);
   insights = loadInsights();
   ledger = loadLedger();
   profile = loadChecked(PROFILE_KEY, checkProfile, null);
@@ -7486,6 +7645,7 @@ function startApp() {
   showLedger();
   showEverything();
   showView();
+  showDamaged();
   startAccounts().then(fetchInsights);
 }
 

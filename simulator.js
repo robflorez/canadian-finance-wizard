@@ -299,12 +299,21 @@ function planContribution(employer, gross) {
 
 // The way to a goal, one year at a time, with raises and new pay (see specs/014/spec.md).
 // plan: { opening, grossAnnual, raisePct, employer, planned (a month), returnPct, inflationPct,
-//         years, startYear, risesWithPay, steps: [{ year, grossAnnual, employerAnnual }] }
-// Returns [{ year, pay, saved, balance, real }]. "real" is the balance in today's dollars.
+//         years, startYear, risesWithPay, steps: [{ year, grossAnnual, employerAnnual }],
+//         pots: [{ balance, monthly, ratePct, isTaxed }] }
+// "opening" and "planned" are invested and not taxed later. Each pot is other money with its own
+// rate (null means invested too). "isTaxed" money, such as an RRSP, is taxed when it comes out.
+// Money that goes in at work is invested, and taxed later.
+// Returns [{ year, pay, saved, balance, real, taxedReal }]. "real" is in today's dollars,
+// and "taxedReal" is the part of it that is taxed later.
 function goalPath(plan) {
-  const growth = plan.returnPct / 100 / 12;
   const results = [];
-  let balance = Math.max(0, plan.opening);
+  const pots = [
+    { balance: plan.opening, monthly: plan.planned, ratePct: null, isTaxed: false },
+    ...(plan.pots ?? [])
+  ].map((pot) => ({ ...pot, balance: Math.max(0, pot.balance), growth: (pot.ratePct ?? plan.returnPct) / 100 / 12 }));
+  const work = { balance: 0, monthly: 0, growth: plan.returnPct / 100 / 12, isTaxed: true };
+  const planned = pots.reduce((total, pot) => total + pot.monthly, 0);
   let pay = plan.grossAnnual;  // null when only the take-home pay is known
   let rise = 1;                // how much pay went up since today: 1.5 is 50% more
   let employerAnnual = null;   // a typed amount replaces the match
@@ -326,18 +335,35 @@ function goalPath(plan) {
     const isPercent = plan.employer.contributionUnit === "percent";
     const yours = planContribution(plan.employer, pay ?? 0) * (isPercent ? 1 : depositRise);
     const match = employerAnnual ?? employerMatch(plan.employer, pay ?? 0, yours).received;
-    const saved = plan.planned * 12 * depositRise + yours + match;
+    const saved = planned * 12 * depositRise + yours + match;
 
-    for (let month = 0; month < 12; month++) balance = balance * (1 + growth) + saved / 12;
+    for (let month = 0; month < 12; month++) {
+      pots.forEach((pot) => { pot.balance = pot.balance * (1 + pot.growth) + pot.monthly * depositRise; });
+      work.balance = work.balance * (1 + work.growth) + (yours + match) / 12;
+    }
+    const sum = (list) => list.reduce((total, pot) => total + pot.balance, 0);
+    const balance = sum([...pots, work]);
+    const prices = Math.pow(1 + plan.inflationPct / 100, index + 1);
     results.push({
       year,
       pay: pay === null ? null : toCents(pay),
       saved: toCents(saved),
       balance: toCents(balance),
-      real: toCents(balance / Math.pow(1 + plan.inflationPct / 100, index + 1))
+      real: toCents(balance / prices),
+      taxedReal: toCents(sum([...pots, work].filter((pot) => pot.isTaxed)) / prices)
     });
   }
   return results;
+}
+
+// A rough tax on money taken out of an RRSP, spread evenly over the years of retirement.
+// The basic credits are left out, because CPP and OAS usually use them.
+const RETIREMENT_YEARS = 25;
+function retirementTax(amount, province) {
+  const { federal, provinces } = INCOME_TAX;
+  const yearly = Math.max(0, amount) / RETIREMENT_YEARS;
+  const federalTax = taxFromBrackets(yearly, federal.brackets) * (province === "QC" ? 1 - federal.quebecReduction : 1);
+  return toCents((federalTax + taxFromBrackets(yearly, provinces[province].brackets)) * RETIREMENT_YEARS);
 }
 
 // Project 36 months. Every month uses the yearly average, so a month with three paydays is not shown apart.
@@ -481,6 +507,21 @@ function firstYearInterest(monthly, ratePct) {
   return toCents(monthly * 12 * ratePct / 100 * 6.5 / 12);
 }
 
+// ---------- Growth of an account ----------
+
+// How much an account grew, without counting deposits as growth ("modified Dietz" method).
+//   start:    what it was worth on the first day
+//   end:      what it was worth on the last day, before that day's deposit
+//   deposits: [{ amount, share }]. "share" is the part of the period the money was there:
+//             1 is all of it, 0.5 is half. Withdrawals are negative.
+// A deposit made on the last day had no time to grow, so it does not lower the result.
+function timedGrowth(start, end, deposits) {
+  const added = deposits.reduce((total, item) => total + item.amount, 0);
+  const invested = start + deposits.reduce((total, item) => total + item.amount * item.share, 0);
+  const gain = end - start - added;
+  return { gain, invested, growth: invested > 0 ? gain / invested * 100 : null };
+}
+
 // ---------- Yearly target (see specs/013/spec.md) ----------
 
 // What an account had at the end of a year (or today), or null before its first entry
@@ -545,6 +586,7 @@ if (typeof module !== "undefined") {
     INCOME_TAX, estimateTakeHome, employerMatch, debtPayoff, projectCashFlow, groupMonths, addMonths,
     HEATMAP_LIMITS, balanceLevel, monthBalances,
     cashErosion, extraFromRate, feeSaving, firstYearInterest,
-    yearlyResults, balanceAfterYears, neededEachYear, goalPath
+    yearlyResults, balanceAfterYears, neededEachYear, goalPath,
+    timedGrowth, retirementTax
   };
 }

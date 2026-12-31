@@ -987,6 +987,19 @@ dialog::backdrop {
   margin: 0;
 }
 
+/* Something saved cannot be read */
+.damaged {
+  margin: 16px max(16px, calc((100% - 968px) / 2));
+  padding: 16px;
+  border: 2px solid var(--bad);
+  border-radius: 4px;
+}
+
+.damaged[hidden],
+.locked .damaged {
+  display: none;
+}
+
 /* Yearly target */
 .t-accounts {
   margin: 0 0 16px;

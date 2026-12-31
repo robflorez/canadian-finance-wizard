@@ -60,6 +60,9 @@
     </div>
   </div>
 
+  <!-- Shown only when something saved cannot be read -->
+  <div id="damaged" class="damaged" role="alert" hidden></div>
+
   <!-- Shown until the user's password is typed. While it is shown, the rest is hidden. -->
   <section id="lock" class="lock" aria-labelledby="lock-title">
     <h2 id="lock-title"></h2>
@@ -532,6 +535,7 @@
       <!-- Performance compared with inflation -->
       <section class="card wide" id="performance-card">
         <h2>Performance vs. inflation</h2>
+        <p class="hint">Growth counts how long each deposit was in the account, so a recent deposit does not hide it.</p>
         <div id="performance"></div>
       </section>
 
