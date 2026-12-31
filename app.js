@@ -30,6 +30,7 @@ const USERS_KEY = "cfw_users_v1"; // { activeId, list: [{ id, name, province, ta
 const USER_DATA_KEYS = [
   ENTRIES_KEY, GOALS_KEY, "cfw_macro_insights", "cfw_ledger_v1", "cfw_ledger_v1_damaged",
   "cfw_advice_v1", "cfw_profile_v1", "cfw_debts_v1", "cfw_account_details_v1", "cfw_last_update", "cfw_account",
+  "cfw_yearly_target_v1",
   "cfw_start_v1" // { province, targetAmount } typed when the user was created
 ];
 
@@ -1257,6 +1258,12 @@ function showOverview() {
     parts.push(grid);
   }
 
+  const targetCard = makeTargetCard();
+  if (targetCard) {
+    targetCard.append(makeButton("See every year", () => goTo("profile", "yearly-target")));
+    parts.push(makeElement("h3", "Yearly target"), targetCard);
+  }
+
   const alerts = getAlerts(picture);
   if (picture) {
     parts.push(makeElement("h3", "Things to look at"));
@@ -1299,6 +1306,7 @@ function showEverything() {
   showHeatmap();
   showProfileResults();
   showPlan();
+  showTarget();
   showOverview();
 }
 
@@ -1329,6 +1337,278 @@ byId("goal-form").addEventListener("submit", (event) => {
 
   byId("goal-message").textContent = "Goals saved.";
   showEverything(); // the inflation rate may have changed, and the plan uses the goals
+  if (!yearlyTarget) fillTargetForm();
+  showTargetSuggestion();
+});
+
+// ---------- Yearly target ----------
+//
+// An amount to add each year, and how much of it was reached (see specs/013/spec.md).
+// The math is in simulator.js.
+
+const TARGET_KEY = "cfw_yearly_target_v1";
+const OLD_BALANCE_DAYS = 90; // after this, a balance may no longer be right
+
+// The saved target, or null:
+// { goal, name, amount, endYear, startYear, yearlyAmount, growthPct, startBalance, excluded }
+let yearlyTarget = null;
+
+function checkTarget(value) {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return ["The yearly target is not valid."];
+  const problems = checkFields(value, {
+    "goal": ["retirement", "main"],
+    "name": optional("text"),
+    "amount": optional(numberFrom(0.01, MOST_MONEY)),
+    "endYear": numberFrom(1950, 2200),
+    "startYear": numberFrom(1950, 2200),
+    "yearlyAmount": numberFrom(0.01, MOST_MONEY),
+    "growthPct": numberFrom(0, 30),
+    "startBalance": optional(numberFrom(-MOST_MONEY, MOST_MONEY)),
+    "excluded": (list) => (Array.isArray(list) && list.every((name) => typeof name === "string") ? "" : "must be a list of names")
+  }, "Yearly target: ");
+  if (problems.length > 0) return problems;
+  if (![value.endYear, value.startYear].every(Number.isInteger)) problems.push("Yearly target: the years must be whole numbers.");
+  if (value.endYear < value.startYear) problems.push("Yearly target: the goal year is before the first year.");
+  if (value.goal === "main" && !value.amount) problems.push("Yearly target: the main goal has no amount.");
+  return problems;
+}
+
+function thisYear() {
+  return Number(todayLocal().slice(0, 4));
+}
+
+// The entries of each account, as { product: list }, without damaged or future ones
+function getTargetGroups() {
+  const today = todayLocal();
+  return groupByProduct(oldestFirst().filter((entry) => isRealDate(entry.date) && entry.date <= today &&
+    Number.isFinite(entry.amount) && Number.isFinite(entry.previousBalance ?? 0)));
+}
+
+function getCountedLists(target) {
+  return Object.entries(getTargetGroups()).filter(([product]) => !target.excluded.includes(product)).map(([, list]) => list);
+}
+
+// The goal in today's dollars, or null if it is not known yet
+function goalAmount(target) {
+  return target.goal === "main" ? target.amount : goals?.targetAmount ?? null;
+}
+
+// What must be added each year from now on, or null if it cannot be worked out
+function getNeeded(target) {
+  const amount = goalAmount(target);
+  const firstYear = Math.max(target.startYear, thisYear());
+  const years = target.endYear - firstYear + 1;
+  if (!amount || years < 1) return null;
+
+  const today = todayLocal();
+  const lists = getCountedLists(target);
+  const results = yearlyResults(lists, target, today);
+  // The current year counts from its start. If the first year has not come yet, start from today's balance.
+  const opening = results.length > 0 ? lastOf(results).opening
+    : target.startBalance ?? toCents(lists.reduce((total, list) => total + yearBalance(list, thisYear(), today), 0));
+  // Prices rise until then, so the goal needs more dollars
+  const inflation = goals ? goals.inflationRate : DEFAULT_INFLATION;
+  const rise = Math.pow(1 + inflation / 100, target.endYear - thisYear());
+  return {
+    yearly: neededEachYear(opening, amount * rise, target.growthPct, years),
+    // In today's dollars, like the goal
+    expected: toCents(balanceAfterYears(opening, target.yearlyAmount, target.growthPct, years) / rise),
+    inflation, firstYear
+  };
+}
+
+function goalName(target) {
+  return target.goal === "main" ? target.name || "Main goal" : "Retirement goal";
+}
+
+// This year's result, with a bar. Null without a target.
+function makeTargetCard() {
+  if (!yearlyTarget) return null;
+  const card = makeElement("div", undefined, "macro-card target-card");
+  const results = yearlyResults(getCountedLists(yearlyTarget), yearlyTarget, todayLocal());
+  if (results.length === 0) {
+    card.append(makeElement("h3", goalName(yearlyTarget)),
+      makeElement("p", `Starts on January 1, ${yearlyTarget.startYear}: ${money.format(yearlyTarget.yearlyAmount)} a year.`));
+    return card;
+  }
+  const { year, opening, goal, final, change, reachedPct } = lastOf(results);
+  const bar = makeElement("progress");
+  bar.max = 100;
+  bar.value = Math.min(100, Math.max(0, reachedPct));
+  bar.setAttribute("aria-label", `Yearly target for ${year}`);
+
+  let text = `${money.format(final)} now. The target is ${money.format(goal)} by December 31: ${money.format(toCents(goal - final))} to go.`;
+  if (reachedPct >= 100) text = `✅ ${money.format(final)} now. This year's target of ${money.format(goal)} is reached.`;
+  else if (change < 0) text = `⚠ The balance is ${money.format(-change)} lower than the ${money.format(opening)} the year started with. ` + text;
+  card.append(makeElement("h3", `${goalName(yearlyTarget)}: ${year}`),
+    makeElement("p", `${Math.max(0, reachedPct)}% reached so far`, "big"), bar, makeElement("p", text));
+
+  const amount = goalAmount(yearlyTarget);
+  if (amount) card.append(makeElement("p", `${Math.floor(Math.max(0, final) / amount * 100 + 1e-9)}% of the whole goal of ${money.format(amount)}.`));
+  return card;
+}
+
+// Everything under "Yearly target" in the Profile
+function showTarget() {
+  const box = byId("target-result");
+  showTargetAccounts();
+  showTargetSuggestion();
+  if (!yearlyTarget) {
+    box.replaceChildren(makeElement("p", "No target yet. Set one below."));
+    return;
+  }
+  const today = todayLocal();
+  const parts = [makeTargetCard()];
+
+  // Will this amount be enough?
+  const needed = getNeeded(yearlyTarget);
+  const amount = goalAmount(yearlyTarget);
+  if (!amount) parts.push(makeElement("p", "⚠ Save your retirement goals above to compare this with the amount you need."));
+  else if (!needed) parts.push(makeElement("p", `The goal year, ${yearlyTarget.endYear}, has passed. Change the target to plan the next years.`));
+  else {
+    const isEnough = yearlyTarget.yearlyAmount >= needed.yearly;
+    parts.push(makeElement("p", `${isEnough ? "✅" : "⚠"} At ${money.format(yearlyTarget.yearlyAmount)} a year, you could have about ${wholeDollars.format(needed.expected)} by the end of ${yearlyTarget.endYear}, in today's dollars. ` +
+      (isEnough ? "That reaches your goal." : `To reach your goal, you need about ${wholeDollars.format(Math.ceil(needed.yearly))} a year from ${needed.firstYear}.`)));
+  }
+
+  const groups = getTargetGroups();
+  const old = Object.entries(groups).filter(([product, list]) =>
+    !yearlyTarget.excluded.includes(product) && daysBetween(lastOf(list).date, today) > OLD_BALANCE_DAYS);
+  if (old.length > 0) parts.push(makeElement("p", `⚠ These balances may be old: ${old.map(([product, list]) => `${product} (last logged ${lastOf(list).date})`).join(", ")}. Add today's balance in Accounts for a correct percentage.`));
+  if (Object.keys(groups).every((product) => yearlyTarget.excluded.includes(product))) parts.push(makeElement("p", "⚠ No account counts yet. Add a balance in Accounts, or tick an account below."));
+
+  const rows = yearlyResults(getCountedLists(yearlyTarget), yearlyTarget, today).reverse().map((item) => ({ cells: [
+    item.isCurrent ? `${item.year} so far` : String(item.year),
+    amountCell(`${item.reachedPct >= 100 ? "✅ " : ""}${Math.max(0, item.reachedPct)}%`), // beside the year, so phones show it
+    amountCell(money.format(item.final)), amountCell(money.format(item.goal)), amountCell(money.format(item.opening))
+  ] }));
+  if (rows.length > 0) parts.push(makeTable(["Year", amountHeading("Reached"), amountHeading("Final balance"), amountHeading("Target"), amountHeading("Started with")], rows));
+  parts.push(makeElement("p", `Uses ${yearlyTarget.growthPct}% growth a year${needed ? ` and ${needed.inflation}% inflation` : ""}. An estimate, not financial advice.`, "hint"));
+  box.replaceChildren(...parts);
+}
+
+// ----- The form -----
+
+// One tick for each account. Ticks already changed on screen are kept.
+function showTargetAccounts(isNew = false) {
+  const box = byId("t-accounts");
+  const ticks = new Map(isNew ? [] : [...box.querySelectorAll("input")].map((input) => [input.value, input.checked]));
+  const products = Object.keys(getTargetGroups());
+  const labels = products.map((product) => {
+    const input = makeElement("input");
+    input.type = "checkbox";
+    input.value = product;
+    input.checked = ticks.get(product) ?? (yearlyTarget ? !yearlyTarget.excluded.includes(product) : typeOf(product) !== "Chequing");
+    const label = makeElement("label", undefined, "check");
+    label.append(input, product);
+    return label;
+  });
+  box.replaceChildren(makeElement("legend", "Accounts that count"),
+    ...(labels.length > 0 ? labels : [makeElement("p", "Your accounts appear here after you log a balance.", "hint")]));
+}
+
+function fillTargetForm() {
+  const target = yearlyTarget;
+  const year = thisYear();
+  const firstEntry = Object.values(getTargetGroups()).map((list) => Number(list[0].date.slice(0, 4)));
+  byId("t-goal").value = target?.goal ?? "retirement";
+  byId("t-name").value = target?.name ?? "";
+  byId("t-amount").value = target?.amount ?? "";
+  byId("t-end").value = target?.endYear ?? (goals ? year + goals.retirementAge - goals.currentAge : "");
+  byId("t-end").max = year + 90;
+  byId("t-start").value = target?.startYear ?? year;
+  byId("t-start").min = Math.min(year, target?.startYear ?? year, ...firstEntry);
+  byId("t-start").max = year + 1;
+  byId("t-growth").value = target?.growthPct ?? Math.min(30, Math.max(0, profile?.assumptions.returnPct ?? 5));
+  byId("t-opening").value = target?.startBalance ?? "";
+  byId("t-yearly").value = target?.yearlyAmount ?? "";
+  byId("t-remove").hidden = !target;
+  showTargetAccounts(true);
+  showTargetSuggestion();
+}
+
+// The target as typed in the form. Empty numbers are null.
+function readTargetForm() {
+  const number = (id) => (byId(id).value === "" ? null : Number(byId(id).value));
+  const isMain = byId("t-goal").value === "main";
+  const ticks = [...byId("t-accounts").querySelectorAll("input")];
+  const shown = ticks.map((input) => input.value);
+  return {
+    goal: byId("t-goal").value,
+    name: isMain ? byId("t-name").value.trim() || null : null,
+    amount: isMain ? number("t-amount") : null,
+    endYear: number("t-end"),
+    startYear: number("t-start"),
+    yearlyAmount: number("t-yearly"),
+    growthPct: number("t-growth"),
+    startBalance: number("t-opening"),
+    // Accounts that have no entries now stay left out, in case they come back
+    excluded: [...(yearlyTarget?.excluded ?? []).filter((name) => !shown.includes(name)),
+      ...ticks.filter((input) => !input.checked).map((input) => input.value)]
+  };
+}
+
+// The amount to add each year that reaches the goal, for what is typed now
+function showTargetSuggestion() {
+  const target = readTargetForm();
+  const isMain = target.goal === "main";
+  document.querySelectorAll(".t-main").forEach((label) => { label.hidden = !isMain; });
+  byId("t-amount").required = isMain;
+  byId("t-end").min = Math.max(thisYear(), target.startYear ?? 0);
+
+  const box = byId("t-suggest");
+  const canStart = Number.isInteger(target.startYear) && target.startYear >= 1950 && target.startYear <= thisYear() + 1;
+  byId("t-opening-hint").textContent = canStart && target.startYear <= thisYear()
+    ? `Leave blank to use ${money.format(openingBalance(getCountedLists(target), target.startYear, todayLocal(), true))}, from your entries.`
+    : "Leave blank to use your entries.";
+
+  if (!goalAmount(target)) {
+    box.replaceChildren(makeElement("p", isMain ? "Type the amount of your goal to see how much you need each year." : "Save your retirement goals above to see how much you need each year.", "hint"));
+    return;
+  }
+  const isComplete = canStart && Number.isInteger(target.endYear) && target.endYear <= thisYear() + 90 && target.growthPct !== null && target.growthPct >= 0 && target.growthPct <= 30;
+  const needed = isComplete ? getNeeded({ ...target, yearlyAmount: 0 }) : null;
+  if (!needed) {
+    box.replaceChildren(makeElement("p", "Fill in the years and the growth to see how much you need each year.", "hint"));
+    return;
+  }
+  if (needed.yearly === 0) {
+    box.replaceChildren(makeElement("p", "Your balance could reach this goal with growth alone. You can still choose an amount."));
+    return;
+  }
+  const amount = Math.ceil(needed.yearly);
+  box.replaceChildren(
+    makeElement("p", `To reach ${money.format(goalAmount(target))} in today's dollars by the end of ${target.endYear}, you need about ${wholeDollars.format(amount)} a year (${wholeDollars.format(Math.ceil(amount / 12))} a month).`),
+    makeButton(`Use ${wholeDollars.format(amount)}`, () => { byId("t-yearly").value = amount; }));
+}
+
+byId("target-form").addEventListener("input", showTargetSuggestion);
+
+byId("target-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const target = readTargetForm();
+  const message = byId("target-message");
+  const problems = checkTarget(target);
+  if (target.goal === "retirement" && !goals) problems.unshift("Save your retirement goals above first, or choose Main goal.");
+  if (problems.length > 0) {
+    message.textContent = `⚠ ${problems[0]}`;
+    return;
+  }
+  save(TARGET_KEY, target);
+  yearlyTarget = target;
+  fillTargetForm();
+  showEverything();
+  byId("target-edit").open = false;
+  message.textContent = "Yearly target saved.";
+});
+
+byId("t-remove").addEventListener("click", () => {
+  if (!window.confirm("Remove the yearly target? Your entries and goals are not changed.")) return;
+  save(TARGET_KEY, null);
+  yearlyTarget = null;
+  fillTargetForm();
+  showEverything();
+  byId("target-message").textContent = "Yearly target removed.";
 });
 
 // ---------- Contribution form ----------
@@ -5896,6 +6176,10 @@ function buildSnapshot() {
     },
     contributionRoom: { typed: profile && profile.room ? profile.room : null, leftNow: getRoom(today) },
     accountDetails,
+    yearlyTarget: yearlyTarget && {
+      ...yearlyTarget, neededEachYear: getNeeded(yearlyTarget)?.yearly ?? null,
+      years: yearlyResults(getCountedLists(yearlyTarget), yearlyTarget, today)
+    },
     moneyMoves: picture && planMoves(plan.steps),
     moneyMovesWhenGicMatures: picture && planMoves(plan.later),
     consultation: {
@@ -6040,7 +6324,7 @@ function makeAdviceCard() {
 // a copy, or to move your data to another device (see specs/004/spec.md).
 
 const LAST_UPDATE_KEY = "cfw_last_update";
-const BACKUP_KEYS = [ENTRIES_KEY, GOALS_KEY, INSIGHTS_KEY, LEDGER_KEY, ADVICE_KEY, PROFILE_KEY, DEBTS_KEY, DETAILS_KEY];
+const BACKUP_KEYS = [ENTRIES_KEY, GOALS_KEY, INSIGHTS_KEY, LEDGER_KEY, ADVICE_KEY, PROFILE_KEY, DEBTS_KEY, DETAILS_KEY, TARGET_KEY];
 
 const ENTRY_FIELDS = {
   "id": (value) => (typeof value === "string" || Number.isFinite(value) ? "" : "is missing"),
@@ -6067,6 +6351,7 @@ function checkSavedValue(key, value) {
   if (key === PROFILE_KEY) return checkProfile(value);
   if (key === DEBTS_KEY) return checkDebts(value);
   if (key === DETAILS_KEY) return checkDetails(value);
+  if (key === TARGET_KEY) return checkTarget(value);
   if (key === ADVICE_KEY) return checkFields(value, ADVICE_FIELDS, "Advice: ");
   if (typeof value !== "object" || value === null) return ["The ledger is not valid."];
   return checkStore(value).map((problem) => `Ledger: ${problem}`);
@@ -6094,7 +6379,7 @@ async function giveFile(name, data) {
 
 // The version of the saved data. Raise it whenever something is added to the saved data,
 // so that an older copy of the app cannot drop the new part (specs/004 and specs/005).
-const BACKUP_VERSION = 3;
+const BACKUP_VERSION = 4;
 const NEWER_DATA = "This data comes from a newer version of the app. Close and reopen the app, or reload the page, to get the new version.";
 
 function makeBackup(data) {
@@ -6210,7 +6495,7 @@ function collectData() {
 
 function hasLocalData() {
   const data = collectData();
-  return Boolean(data[ENTRIES_KEY]?.length || data[GOALS_KEY] || data[LEDGER_KEY] || data[PROFILE_KEY] || data[DEBTS_KEY]?.length);
+  return Boolean(data[ENTRIES_KEY]?.length || data[GOALS_KEY] || data[LEDGER_KEY] || data[PROFILE_KEY] || data[DEBTS_KEY]?.length || data[TARGET_KEY]);
 }
 
 // Replace what is saved for the active user. If the browser runs out of space, nothing changes.
@@ -6827,7 +7112,7 @@ let isUpdating = false;
 
 // Every part of the page that shows results
 const RESULT_IDS = [
-  "overview", "pace-hint", "profile-summary", "room-now",
+  "overview", "target-result", "pace-hint", "profile-summary", "room-now",
   "plan-summary", "missing-title", "plan-missing", "plan-steps", "plan-diagnostic", "plan-compare", "plan-macro", "plan-sources", "account-details", "old-advice", "debt-list", "cash-flow", "opportunities", "tax-facts-note", "performance", "peaks", "history", "heatmap", "heatmap-year", "heatmap-details", "heatmap-legend", "macro-heading", "macro-content",
   "ledger-tables", "sim-account", "sim-product", "sim-summary", "sim-chart", "sim-table", "sim-notes",
   "sim-problems", "sim-scenarios", "compare-a", "compare-b", "compare-result"
@@ -6837,9 +7122,9 @@ const RESULT_IDS = [
 function rememberResults() {
   const parts = RESULT_IDS.map((id) => ({ element: byId(id), children: [...byId(id).childNodes], value: byId(id).value }));
   const isHidden = byId("sim-results").hidden;
-  const data = { entries, goals, insights, ledger, advice, profile, debts, accountDetails, chartData };
+  const data = { entries, goals, insights, ledger, advice, profile, debts, accountDetails, yearlyTarget, chartData };
   return () => {
-    ({ entries, goals, insights, ledger, advice, profile, debts, accountDetails, chartData } = data);
+    ({ entries, goals, insights, ledger, advice, profile, debts, accountDetails, yearlyTarget, chartData } = data);
     parts.forEach(({ element, children, value }) => {
       element.replaceChildren(...children);
       if (value !== undefined) element.value = value;
@@ -6874,6 +7159,7 @@ function readAllSavedData() {
   profile = readSavedAgain(PROFILE_KEY, "profile details", profile);
   debts = readSavedAgain(DEBTS_KEY, "debts", debts) ?? [];
   accountDetails = readSavedAgain(DETAILS_KEY, "account details", accountDetails) ?? [];
+  yearlyTarget = readSavedAgain(TARGET_KEY, "yearly target details", yearlyTarget);
   advice = readSavedAgain(ADVICE_KEY, "advice details", advice);
   const savedLedger = readSavedAgain(LEDGER_KEY, "ledger items", ledger) ?? emptyLedger();
   ledger = { ...savedLedger, dim_tax_rules: addMissingRules(savedLedger.dim_tax_rules) };
@@ -6888,6 +7174,7 @@ function reloadSavedData() {
   profile = null;
   debts = [];
   accountDetails = [];
+  yearlyTarget = null;
   readAllSavedData();
 }
 
@@ -6972,6 +7259,7 @@ function fillGoalsForm() {
   byId("retirement-age").value = goals ? goals.retirementAge : "";
   byId("target-amount").value = goals ? goals.targetAmount : load("cfw_start_v1", null)?.targetAmount ?? "";
   byId("inflation-rate").value = goals ? goals.inflationRate : "";
+  fillTargetForm();
 }
 
 // Read the open user's data. Damaged parts count as empty, so the rest still opens.
@@ -6984,6 +7272,7 @@ function loadEverything() {
   debts = loadChecked(DEBTS_KEY, checkDebts, []);
   accountDetails = loadChecked(DETAILS_KEY, checkDetails, []);
   advice = loadAdvice();
+  yearlyTarget = loadChecked(TARGET_KEY, checkTarget, null);
   account = hasAccounts ? load(ACCOUNT_KEY, null) : null;
 }
 

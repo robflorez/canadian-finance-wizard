@@ -438,12 +438,70 @@ function firstYearInterest(monthly, ratePct) {
   return toCents(monthly * 12 * ratePct / 100 * 6.5 / 12);
 }
 
+// ---------- Yearly target (see specs/013/spec.md) ----------
+
+// What an account had at the end of a year (or today), or null before its first entry
+function yearBalance(list, year, today) {
+  const months = monthBalances(list, year, today).filter((month) => month !== null);
+  return months.length > 0 ? months[months.length - 1].balance : null;
+}
+
+// The balance when a year started. In an account's first year, "first" says whether
+// its first amount was there already (first year counted) or is new money (later years).
+function openingBalance(lists, year, today, isFirstYear) {
+  return toCents(lists.reduce((total, list) => {
+    const before = yearBalance(list, year - 1, today);
+    if (before !== null) return total + before;
+    const first = list[0];
+    if (first.date > today || Number(first.date.slice(0, 4)) !== year) return total;
+    return total + (first.previousBalance ?? 0) + (isFirstYear ? first.amount : 0);
+  }, 0));
+}
+
+// One result for each year, from the first year counted to the current one.
+//   lists:  the entries of each account that counts, oldest first
+//   target: { startYear, startBalance, yearlyAmount, growthPct }
+//   today:  "YYYY-MM-DD"
+// "reachedPct" compares the real rise of the balance with the planned one. It can be negative.
+function yearlyResults(lists, target, today) {
+  const results = [];
+  const currentYear = Number(today.slice(0, 4));
+  for (let year = target.startYear; year <= currentYear; year++) {
+    const isFirstYear = year === target.startYear;
+    const opening = isFirstYear && target.startBalance !== null
+      ? target.startBalance : openingBalance(lists, year, today, isFirstYear);
+    const final = toCents(lists.reduce((total, list) => total + (yearBalance(list, year, today) ?? 0), 0));
+    const growth = Math.max(0, opening) * target.growthPct / 100;
+    const goal = toCents(opening + growth + target.yearlyAmount);
+    // Rounded down, so 100 is only shown when the target is really reached.
+    // The tiny amount corrects sums such as 0.1 + 0.2.
+    const reachedPct = Math.floor((final - opening) / (goal - opening) * 100 + 1e-9);
+    results.push({ year, opening, goal, final, change: toCents(final - opening), reachedPct, isCurrent: year === currentYear });
+  }
+  return results;
+}
+
+// What a balance grows to when the same amount is added at the end of each year
+function balanceAfterYears(opening, yearlyAmount, growthPct, years) {
+  let balance = opening;
+  for (let year = 0; year < years; year++) balance += Math.max(0, balance) * growthPct / 100 + yearlyAmount;
+  return toCents(balance);
+}
+
+// The amount to add each year to reach a goal. 0 if growth alone reaches it.
+function neededEachYear(opening, goal, growthPct, years) {
+  const start = opening * (opening > 0 ? Math.pow(1 + growthPct / 100, years) : 1);
+  const factor = growthPct === 0 ? years : (Math.pow(1 + growthPct / 100, years) - 1) / (growthPct / 100);
+  return Math.max(0, toCents((goal - start) / factor));
+}
+
 // Lets Node load this file for tests. Browsers skip this line.
 if (typeof module !== "undefined") {
   module.exports = {
     runSimulation, presentValue, checkScenario, findTaxRule, ACCOUNT_TYPES, LIMITED_TYPES,
     INCOME_TAX, estimateTakeHome, employerMatch, debtPayoff, projectCashFlow, groupMonths, addMonths,
     HEATMAP_LIMITS, balanceLevel, monthBalances,
-    cashErosion, extraFromRate, feeSaving, firstYearInterest
+    cashErosion, extraFromRate, feeSaving, firstYearInterest,
+    yearlyResults, balanceAfterYears, neededEachYear
   };
 }

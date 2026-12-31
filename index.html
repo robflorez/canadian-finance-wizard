@@ -310,6 +310,56 @@
           <p class="message" id="goal-message" role="status"></p>
         </form>
       </section>
+
+      <!-- An amount for each year, and how much of it was reached (specs/013) -->
+      <section class="card wide" id="yearly-target">
+        <h2>Yearly target</h2>
+        <p class="hint">Choose how much to save or add to your balance each year. The percentage comes from the final balance of your accounts, so deposits and growth count, and withdrawals reduce it.</p>
+        <div id="target-result"></div>
+        <details id="target-edit">
+          <summary>Set or change the target</summary>
+          <form id="target-form">
+            <div class="sim-fields">
+              <label>Goal
+                <select id="t-goal">
+                  <option value="retirement">Retirement goal</option>
+                  <option value="main">Main goal</option>
+                </select>
+              </label>
+              <label class="t-main">Name of the goal
+                <input type="text" id="t-name" maxlength="40" placeholder="Down payment" autocomplete="off">
+              </label>
+              <label class="t-main">Amount in today's dollars ($)
+                <input type="number" id="t-amount" min="1" max="1000000000" step="0.01">
+              </label>
+              <label>Reach it by the end of
+                <input type="number" id="t-end" step="1" required>
+              </label>
+              <label>First year to count
+                <input type="number" id="t-start" step="1" required>
+              </label>
+              <label>Growth expected (% a year)
+                <input type="number" id="t-growth" min="0" max="30" step="0.01" required>
+                <small>For savings or a GIC, use its interest rate. 0 counts only what you add.</small>
+              </label>
+              <label>Balance when that year started ($, optional)
+                <input type="number" id="t-opening" min="-1000000000" max="1000000000" step="0.01">
+                <small id="t-opening-hint"></small>
+              </label>
+            </div>
+            <fieldset id="t-accounts" class="t-accounts"></fieldset>
+            <label class="t-yearly">Save or add each year ($)
+              <input type="number" id="t-yearly" min="1" max="1000000000" step="0.01" required>
+            </label>
+            <div id="t-suggest" class="t-suggest" role="status"></div>
+            <div class="macro-buttons">
+              <button type="submit">Save target</button>
+              <button type="button" id="t-remove" class="secondary" hidden>Remove target</button>
+            </div>
+          </form>
+        </details>
+        <p class="message" id="target-message" role="status"></p>
+      </section>
     </div>
 
     <!-- ACCOUNTS: Contributions, balances and how they are doing -->
