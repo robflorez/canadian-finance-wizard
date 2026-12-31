@@ -331,6 +331,22 @@
         <div id="history"></div>
       </section>
 
+      <!-- Balance of each product, month by month -->
+      <section class="card wide" id="heatmap-card">
+        <h2>Balance heatmap</h2>
+        <div id="heatmap-content">
+          <p class="hint">
+            Each square is a product's balance at the end of a month. A stronger colour means more money.
+            Choose a square to see the amount.
+          </p>
+          <label class="heatmap-year">Year <select id="heatmap-year"></select></label>
+          <div id="heatmap" role="grid" aria-label="Balance of each product by month"></div>
+          <p id="heatmap-details"></p>
+          <div id="heatmap-legend"></div>
+        </div>
+        <p class="hint" id="heatmap-empty">No balances yet. Add a contribution or import a statement above to start your heatmap.</p>
+      </section>
+
       <!-- Performance compared with inflation -->
       <section class="card wide" id="performance-card">
         <h2>Performance vs. inflation</h2>
@@ -376,6 +392,7 @@
           Estimates of what you could move now, from your savings, debts and contribution room. They change when your data changes.
           Educational information, not licensed financial or tax advice.
         </p>
+        <p class="message" id="move-message" role="status" tabindex="-1"></p>
         <div id="money-moves"></div>
       </section>
 
@@ -617,6 +634,26 @@
       <div class="macro-buttons">
         <button type="submit" id="user-submit">Create user</button>
         <button type="button" id="user-cancel" class="secondary">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Log both sides of a money move -->
+  <dialog id="move-dialog" aria-labelledby="move-title">
+    <form id="move-form">
+      <h2 id="move-title">I made this move</h2>
+      <p id="move-text"></p>
+      <label>Amount you moved ($)
+        <input type="number" id="move-amount" min="0.01" step="0.01" required>
+      </label>
+      <label>Date
+        <input type="date" id="move-date" min="1950-01-01" required>
+      </label>
+      <p class="hint">This only records the move here. The app never moves money.</p>
+      <p class="message" id="move-problem" role="status"></p>
+      <div class="macro-buttons">
+        <button type="submit">Log both sides</button>
+        <button type="button" id="move-cancel" class="secondary">Cancel</button>
       </div>
     </form>
   </dialog>

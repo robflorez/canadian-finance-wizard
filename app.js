@@ -167,10 +167,28 @@ function load(key, fallback) {
 // The accounts part sets this, to send changes online
 let afterSave = null;
 
-function save(key, value) {
+const SAVE_PROBLEM = "Your last change was not saved. This browser has no space left, or does not let the app save. " +
+  "Make a backup in Tools, then free some space, for example by deleting a user you no longer need.";
+
+// Set further down, once every kind of data is loaded. Puts back what was saved before.
+let undoUnsaved = null;
+
+// If the browser cannot save, the person is told and the screen goes back to the saved data.
+// The error also stops the code that called save(), so it never says "saved" by mistake.
+//   isQuiet: for things the app saves by itself, which need no message
+function save(key, value, isQuiet = false) {
   const text = JSON.stringify(value);
-  const isNew = readSaved(key) !== text;
-  writeSaved(key, text);
+  let isNew = false;
+  try {
+    isNew = readSaved(key) !== text;
+    writeSaved(key, text);
+  } catch (error) {
+    if (!isQuiet) {
+      window.alert(SAVE_PROBLEM);
+      if (undoUnsaved) undoUnsaved();
+    }
+    throw new Error(SAVE_PROBLEM);
+  }
   if (isNew && afterSave) afterSave(key);
 }
 
@@ -251,9 +269,9 @@ function oldestFirst() {
 }
 
 // Group entries by product name, e.g. { TFSA: [...], RRSP: [...] }
-function groupByProduct() {
+function groupByProduct(list = oldestFirst()) {
   const groups = {};
-  oldestFirst().forEach((entry) => {
+  list.forEach((entry) => {
     if (!groups[entry.product]) groups[entry.product] = [];
     groups[entry.product].push(entry);
   });
@@ -761,6 +779,142 @@ function showHistory() {
   container.appendChild(makeTable(["Date", "Product", "Amount added", "Previous balance", "Action"], rows));
 }
 
+// ---------- Balance heatmap ----------
+//
+// One row per product and one square per month (see specs/011/spec.md).
+// The balances and colour levels are calculated in simulator.js.
+
+let heatmapYear = null; // the year chosen in the menu, or null for the current one. Never saved.
+
+function heatmapText(product, year, month, { balance, count, lastDate }) {
+  const start = `${product}, ${MONTH_NAMES[month]} ${year}: ${money.format(balance)}.`;
+  return count > 0
+    ? `${start} ${count} ${count === 1 ? "entry" : "entries"}.`
+    : `${start} No entry this month. Last logged on ${longDate(lastDate)}.`;
+}
+
+// A part of the grid. The role tells screen readers what it is.
+function makeGridPart(role, className, text) {
+  const part = makeElement("div", text, className);
+  part.setAttribute("role", role);
+  return part;
+}
+
+// Show the details of one square, and mark it
+function selectSquare(square) {
+  byId("heatmap").querySelectorAll("button").forEach((other) => {
+    other.setAttribute("aria-pressed", String(other === square));
+    other.tabIndex = other === square ? 0 : -1; // Tab comes back to this square
+  });
+  byId("heatmap-details").textContent = square.getAttribute("aria-label");
+}
+
+function makeSquare(product, year, month, data) {
+  const cell = makeGridPart("gridcell", "heat-cell");
+  if (data === null) {
+    cell.setAttribute("aria-label", `${MONTH_NAMES[month]}: no balance`);
+    return cell;
+  }
+  const square = makeButton("", () => selectSquare(square), `heat level-${balanceLevel(data.balance)}${data.count === 0 ? " carried" : ""}`);
+  square.setAttribute("aria-label", heatmapText(product, year, month, data));
+  square.setAttribute("aria-pressed", "false");
+  square.dataset.month = month;
+  square.tabIndex = -1;
+  cell.appendChild(square);
+  return cell;
+}
+
+function showHeatmap() {
+  const today = todayLocal();
+  const currentYear = Number(today.slice(0, 4));
+
+  // Skip damaged entries, and those dated in the future
+  const usable = oldestFirst().filter((entry) => isRealDate(entry.date) && entry.date <= today &&
+    Number.isFinite(entry.amount) && Number.isFinite(entry.previousBalance ?? 0));
+  byId("heatmap-content").hidden = usable.length === 0;
+  byId("heatmap-empty").hidden = usable.length > 0;
+  byId("heatmap").replaceChildren();
+  byId("heatmap-details").textContent = "";
+  if (usable.length === 0) return;
+
+  // The year menu, newest first
+  const firstYear = Number(usable[0].date.slice(0, 4));
+  if (heatmapYear !== null && (heatmapYear < firstYear || heatmapYear >= currentYear)) heatmapYear = null;
+  const year = heatmapYear ?? currentYear;
+  const menu = byId("heatmap-year");
+  menu.replaceChildren();
+  for (let option = currentYear; option >= firstYear; option--) menu.add(new Option(option, option));
+  menu.value = year;
+
+  // One row for each product that had started by this year, highest balance first
+  const rows = Object.entries(groupByProduct(usable))
+    .map(([product, list]) => ({ product, months: monthBalances(list, year, today) }))
+    .filter((row) => row.months.some((month) => month !== null));
+  const latest = (row) => row.months.findLast((month) => month !== null).balance;
+  rows.sort((a, b) => latest(b) - latest(a) || a.product.localeCompare(b.product));
+
+  const heading = makeGridPart("row", "heat-row heat-heading");
+  heading.appendChild(makeGridPart("columnheader", "heat-name", "Product"));
+  MONTH_NAMES.forEach((name) => {
+    const cell = makeGridPart("columnheader", "", name[0]);
+    cell.setAttribute("aria-label", name);
+    heading.appendChild(cell);
+  });
+  byId("heatmap").appendChild(heading);
+
+  rows.forEach(({ product, months }) => {
+    const row = makeGridPart("row", "heat-row");
+    const name = makeGridPart("rowheader", "heat-name", product);
+    name.title = product; // long names are shortened on screen
+    row.append(name, ...months.map((data, month) => makeSquare(product, year, month, data)));
+    byId("heatmap").appendChild(row);
+  });
+  byId("heatmap").querySelector("button").tabIndex = 0; // Tab enters the grid here
+  showHeatmapLegend();
+}
+
+function showHeatmapLegend() {
+  // Whole dollars stay short, and limits such as $4,999.99 stay exact
+  const short = (value) => Number.isInteger(value) ? wholeDollars.format(value) : money.format(value);
+  const labels = ["$0 or less", ...HEATMAP_LIMITS.map((limit, index) => {
+    const end = HEATMAP_LIMITS[index + 1];
+    return end ? `${short(limit)} to ${short(end - 0.01)}` : `${short(limit)} or more`;
+  })];
+  const items = labels.map((label, level) => ({ label, className: `heat level-${level}` }));
+  items.push({ label: "Dot: no entry that month, last known balance", className: "heat level-1 carried" });
+  byId("heatmap-legend").replaceChildren(...items.map(({ label, className }) => {
+    const item = makeElement("span", undefined, "heat-key");
+    item.append(makeElement("span", "", className), label);
+    return item;
+  }));
+}
+
+byId("heatmap-year").addEventListener("change", (event) => {
+  heatmapYear = Number(event.target.value);
+  showHeatmap();
+});
+
+// Arrow keys move between squares, and skip the blank ones
+byId("heatmap").addEventListener("keydown", (event) => {
+  const square = event.target.closest("button");
+  if (!square) return;
+  const inRow = [...square.closest(".heat-row").querySelectorAll("button")];
+  const inColumn = [...byId("heatmap").querySelectorAll(`button[data-month="${square.dataset.month}"]`)];
+  const next = {
+    ArrowRight: inRow[inRow.indexOf(square) + 1],
+    ArrowLeft: inRow[inRow.indexOf(square) - 1],
+    ArrowDown: inColumn[inColumn.indexOf(square) + 1],
+    ArrowUp: inColumn[inColumn.indexOf(square) - 1],
+    Home: inRow[0],
+    End: inRow[inRow.length - 1]
+  };
+  if (!(event.key in next)) return;
+  event.preventDefault(); // do not scroll the page
+  if (!next[event.key]) return;
+  selectSquare(next[event.key]);
+  next[event.key].focus();
+});
+
 // ---------- Overview ----------
 
 // What a new user does first. Each step is { text, note, isDone, view, partId }.
@@ -799,7 +953,8 @@ function getAlerts(picture) {
   if (plan.startingCash < essentials) alerts.push([`Your cash covers less than one month of essentials (${money.format(essentials)}).`, "Update accounts", "accounts"]);
   if (match.missed >= 1) alerts.push([`You are missing ${money.format(match.missed)} a year of employer match.`, "See match", "profile", "profile-summary"]);
   if (highDebts.length > 0) alerts.push([`${highDebts.length === 1 ? "1 debt has" : `${highDebts.length} debts have`} high interest: ${highDebts.map((debt) => `${debt.label} (${debt.apr}%)`).join(", ")}.`, "See debts", "profile", "debts"]);
-  const moves = getMoneyMoves(todayLocal()).moves;
+  if (profile.monthlyExpenses <= 0) alerts.push(["Your monthly living expenses are $0, so the app cannot tell how much you need for emergencies.", "Fill them in", "profile", "profile-form"]);
+  const { moves } = getMoneyMoves(todayLocal());
   if (moves.length > 0) alerts.push([`${moveText(moves[0])}${moves.length > 1 ? `, and ${moves.length - 1} more` : ""}.`, "See money moves", "advice", "moves-card"]);
   return alerts;
 }
@@ -865,6 +1020,7 @@ function showEverything() {
   showPerformance();
   showPeaks();
   showHistory();
+  showHeatmap();
   showProfileResults();
   showAdvice();
   showOverview();
@@ -2340,11 +2496,11 @@ function showInsights() {
 }
 
 // Save good insights and show them
-function useInsights(data) {
+function useInsights(data, isQuiet = false) {
+  save(INSIGHTS_KEY, data, isQuiet);
   insights = data;
   insightsAreSample = false;
   signalFilter = "All";
-  save(INSIGHTS_KEY, data);
   showInsights();
 }
 
@@ -2416,7 +2572,7 @@ async function fetchInsights() {
     if (problems.length > 0) return "The new insights file has problems, so the saved ones are shown.";
     // Do not replace newer insights, or a sample or import made while waiting
     if (insightsAreSample || (insights && insights.generatedAt > data.generatedAt)) return "";
-    useInsights(data);
+    useInsights(data, true);
     return "";
   } catch (error) {
     // No internet or no server: keep what is already on screen
@@ -2639,7 +2795,11 @@ function loadLedger() {
   if (!saved) return emptyLedger();
   if (typeof saved !== "object" || checkStore({ ...saved }).length > 0) {
     // Keep a copy, so the next save does not wipe data that might be repaired
-    save(`${LEDGER_KEY}_damaged`, saved);
+    try {
+      save(`${LEDGER_KEY}_damaged`, saved, true);
+    } catch (error) {
+      // No space for a copy. The app must still open.
+    }
     return emptyLedger();
   }
   return { ...saved, dim_tax_rules: addMissingRules(saved.dim_tax_rules) };
@@ -3690,6 +3850,7 @@ function readPath(data, path) {
 }
 
 function fillProfileForm() {
+  roomWasTyped = false;
   ROOM_INPUTS.forEach(([id, type]) => { byId(id).value = profile?.room?.[type] ?? ""; });
   byId("p-room-date").value = profile?.room?.date ?? todayLocal();
   byId("p-room-date").max = todayLocal();
@@ -3711,8 +3872,21 @@ function fillProfileForm() {
   showMatchFields();
 }
 
-// A new amount is about today, unless the date is changed after it
-ROOM_INPUTS.forEach(([id]) => byId(id).addEventListener("input", () => { byId("p-room-date").value = todayLocal(); }));
+let roomWasTyped = false; // since the form was filled in or saved
+
+// A new amount is about today, unless the date is changed after it.
+// The date is shared, so the other amounts are brought up to today too.
+ROOM_INPUTS.forEach(([id]) => byId(id).addEventListener("input", () => {
+  byId("p-room-date").value = todayLocal();
+  if (roomWasTyped) return;
+  roomWasTyped = true;
+  const room = getRoom(todayLocal());
+  const others = ROOM_INPUTS.filter(([other, type]) => other !== id && room[type] && room[type].left !== profile.room[type]);
+  others.forEach(([other, type]) => { byId(other).value = room[type].left; });
+  if (others.length > 0) {
+    byId("room-now").textContent = `Your ${others.map(([, type]) => type).join(" and ")} room was brought up to today, less the deposits you logged. Check it before you save.`;
+  }
+}));
 
 // Read the room fields. Adds to the list of problems, and returns null if nothing was typed.
 function readRoomForm(problems) {
@@ -3727,10 +3901,9 @@ function readRoomForm(problems) {
   room.date = byId("p-room-date").value;
   if (!isRealDate(room.date) || room.date > todayLocal()) problems.push("\"Room on this date\" must be today or earlier.");
 
-  // Same numbers as before: keep the time, so deposits logged since then still count
+  // Nothing typed: keep the time, so deposits logged since then are still taken off
   const old = profile && profile.room;
-  const isSame = old && ["RRSP", "TFSA", "FHSA", "date"].every((key) => old[key] === room[key]);
-  room.savedAt = isSame ? old.savedAt : Date.now();
+  room.savedAt = old && !roomWasTyped ? old.savedAt : Date.now();
   return room;
 }
 
@@ -3773,6 +3946,7 @@ byId("profile-form").addEventListener("submit", (event) => {
 
   save(PROFILE_KEY, newProfile);
   profile = newProfile;
+  roomWasTyped = false;
   byId("profile-message").textContent = "Profile saved.";
   showEverything();
 });
@@ -4061,24 +4235,28 @@ function showProfileResults() {
 //
 // Rules in specs/010/spec.md. When something is not known, show less room, never more.
 
-// The room left today, as { TFSA: { left, over }, ... }. Accounts without a typed amount are missing.
+// The room left today, as { TFSA: { left, over, older }, ... }. Accounts without a typed amount are missing.
 function getRoom(today) {
   const room = profile && profile.room;
   const result = {};
   if (!room) return result;
   LIMITED_TYPES.filter((type) => (room[type] ?? null) !== null).forEach((type) => {
-    // An entry's id is the time it was added, so it shows what was logged later that same day
-    const later = toCents(entries
-      .filter((entry) => entry.product === type && entry.amount > 0 &&
-        (entry.date > room.date || (entry.date === room.date && entry.id > room.savedAt)))
-      .reduce((total, entry) => total + entry.amount, 0));
+    const deposits = entries.filter((entry) => entry.product === type && entry.amount > 0);
+    const after = deposits.filter((entry) => entry.date > room.date);
+    // An entry's id is the time it was added, so it shows older deposits that were logged later
+    const older = deposits.filter((entry) => entry.date <= room.date && entry.id > room.savedAt);
+    const later = toCents(sumAmounts([...after, ...older]));
     let total = room[type];
     if (type === "TFSA") { // each January 1 adds the new year's limit
       for (let year = Number(room.date.slice(0, 4)) + 1; year <= Number(today.slice(0, 4)); year++) {
         total += TAX_FACTS[year] ? TAX_FACTS[year].tfsaLimit : 0;
       }
     }
-    result[type] = { left: toCents(Math.max(0, total - later)), over: toCents(Math.max(0, later - total)) };
+    result[type] = {
+      left: toCents(Math.max(0, total - later)),
+      over: toCents(Math.max(0, later - total)),
+      older: toCents(sumAmounts(older)) // the person may have counted these already
+    };
   });
   return result;
 }
@@ -4091,7 +4269,9 @@ function isRoomOld(today) {
 const SMALLEST_MOVE = 50;
 
 // How much money could move, and where. Returns null without a profile.
-//   moves: [{ from, to, type, amount, saved }], where "saved" is in dollars
+//   moves:      what can move now, as [{ from, to, type, amount, saved }], where "saved" is in dollars.
+//               Moves to a debt also have its "debtId".
+//   laterMoves: the same, for GICs. They can move only when they mature, and the app does not know when.
 function getMoneyMoves(today) {
   const picture = getPicture(today);
   if (!picture) return null;
@@ -4100,31 +4280,40 @@ function getMoneyMoves(today) {
   const buffer = toCents(picture.essentials * BUFFER_MONTHS);
   const room = getRoom(today);
   const taxRate = tax ? tax.marginalRatePct : EXAMPLE_TAX_RATE;
-  const result = { moves: [], buffer, room, taxRate, isExampleTax: !tax, isShort: picture.deficits.length > 0, spare: 0, left: 0 };
-
-  // Money that can move. Chequing helps to fill the emergency fund, but stays where it is.
-  const sources = [
-    { from: "Savings", amount: Math.floor(Math.max(0, Math.min(balances.Savings || 0, plan.startingCash - buffer))) },
-    { from: "GIC", amount: Math.floor(Math.max(0, balances.GIC || 0)) }
-  ];
-  result.spare = sources.reduce((total, source) => total + source.amount, 0);
-  result.left = result.spare;
-  if (result.isShort) return result;
-
-  // Take up to "most" from the sources. "saving" gives the dollars saved for one amount.
-  const send = (to, type, most, saving) => {
-    let space = Math.floor(most);
-    sources.forEach((source) => {
-      const amount = Math.min(source.amount, space);
-      if (amount < SMALLEST_MOVE) return;
-      result.moves.push({ from: source.from, to, type, amount, saved: toCents(saving(amount)) });
-      source.amount -= amount;
-      space -= amount;
-      result.left -= amount;
-    });
+  const result = {
+    moves: [], laterMoves: [], buffer, room, taxRate, isExampleTax: !tax, spare: 0, left: 0,
+    essentials: picture.essentials,
+    hasHighDebt: picture.highDebts.length > 0,
+    isShort: picture.deficits.length > 0,
+    needsExpenses: profile.monthlyExpenses <= 0 // without them, the emergency fund is not known
   };
 
-  picture.highDebts.forEach((debt) => send(debt.label, "debt", debt.balance, (amount) => amount * debt.apr / 100));
+  // Savings can move, down to the emergency fund. Chequing helps to fill the fund, but stays where it is.
+  let used = 0;
+  const savingsAbove = (fund) => Math.floor(Math.max(0, Math.min((balances.Savings || 0) - used, plan.startingCash - used - fund)));
+  let gic = Math.floor(Math.max(0, balances.GIC || 0));
+  result.spare = savingsAbove(buffer);
+  result.left = result.spare;
+  if (result.isShort || result.needsExpenses) return result;
+
+  // Send up to "most" to one place: first from Savings, then from a GIC.
+  // "saving" gives the dollars saved for one amount.
+  const send = (to, type, most, fund, saving, debtId) => {
+    let space = Math.floor(most);
+    const take = (from, available, list) => {
+      const amount = Math.min(available, space);
+      if (amount < SMALLEST_MOVE) return 0;
+      list.push({ from, to, type, amount, saved: toCents(saving(amount)), ...(debtId === undefined ? {} : { debtId }) });
+      space -= amount;
+      return amount;
+    };
+    used += take("Savings", savingsAbove(fund), result.moves);
+    gic -= take("GIC", gic, result.laterMoves);
+  };
+
+  // High-interest debt comes before the full emergency fund, so one month of essentials stays (specs/007)
+  picture.highDebts.forEach((debt) =>
+    send(debt.label, "debt", debt.balance, picture.essentials, (amount) => amount * debt.apr / 100, debt.id));
 
   // Keep room for what is still planned this year, at home and at work
   const monthsLeft = 12 - Number(today.slice(5, 7));
@@ -4141,19 +4330,20 @@ function getMoneyMoves(today) {
     deducted += amount;
     return estimateTakeHome(income.grossAnnual, income.province, deducted).net - before;
   };
-  send("your FHSA", "FHSA", free("FHSA"), deduct);
+  send("your FHSA", "FHSA", free("FHSA"), buffer, deduct);
   if (tax) {
     // Only the part of the income above the lowest federal bracket
     const above = estimateTakeHome(income.grossAnnual, income.province, deducted).taxable - INCOME_TAX.federal.brackets[1][0];
-    send("your RRSP", "RRSP", Math.min(free("RRSP"), above), deduct);
+    send("your RRSP", "RRSP", Math.min(free("RRSP"), above), buffer, deduct);
   }
-  send("your TFSA", "TFSA", free("TFSA"), (amount) => amount * EXAMPLE_INTEREST / 100 * taxRate / 100);
+  send("your TFSA", "TFSA", free("TFSA"), buffer, (amount) => amount * EXAMPLE_INTEREST / 100 * taxRate / 100);
+  result.left = savingsAbove(buffer);
   return result;
 }
 
 function moveText({ from, to, type, amount }) {
   const dollars = wholeDollars.format(amount);
-  const source = from === "GIC" ? "your GIC, when it matures," : "Savings";
+  const source = from === "GIC" ? "your GIC" : "Savings";
   return type === "debt" ? `Use ${dollars} from ${source} to pay down ${to}` : `Move ${dollars} from ${source} to ${to}`;
 }
 
@@ -4171,7 +4361,9 @@ function showRoom(today) {
   const parts = Object.entries(room).map(([type, { left, over }]) =>
     over > 0 ? `${type} ⚠ ${money.format(over)} over` : `${type} ${money.format(left)}`);
   byId("room-now").textContent = parts.length === 0 ? "" : `Room left now, after the deposits you logged: ${parts.join(", ")}.` +
-    (isRoomOld(today) ? " ⚠ Your numbers are from last year or earlier. Only the new TFSA limit was added, so please update them." : "");
+    (isRoomOld(today) ? " ⚠ Your numbers are from last year or earlier. Only the new TFSA limit was added, so please update them." : "") +
+    Object.entries(room).filter(([, { older }]) => older > 0).map(([type, { older }]) =>
+      ` This takes off ${money.format(older)} of ${type} deposits dated on or before ${longDate(profile.room.date)}, because you logged them later. If your number already counted them, type your ${type} room again.`).join("");
 }
 
 function showMoneyMoves(today) {
@@ -4185,9 +4377,14 @@ function showMoneyMoves(today) {
   const missing = ["RRSP", "TFSA", "FHSA"].filter((type) => !info.room[type]);
   const parts = [];
 
-  if (info.isShort) {
+  if (info.needsExpenses) {
+    parts.push(makeElement("p", "Your monthly living expenses are $0 in your profile, so the app cannot tell how much you need for emergencies. Fill them in to see what you could move."),
+      makeButton("Fill in your expenses", () => goTo("profile", "profile-form"), ""));
+  } else if (info.isShort) {
     parts.push(makeElement("p", "⚠ Some months in your 3-year cash flow are short of money. Keep your savings where you can reach them until that is fixed.", "bad"));
-  } else if (info.spare < SMALLEST_MOVE) {
+  } else if (info.moves.length === 0 && info.hasHighDebt) {
+    parts.push(makeElement("p", `Nothing to move now. While you have high-interest debt, one month of essentials (${wholeDollars.format(info.essentials)}) stays in Savings and Chequing, and your logged savings do not go above that.`));
+  } else if (info.moves.length === 0 && info.spare < SMALLEST_MOVE) {
     parts.push(makeElement("p", `Nothing to move now. Three months of essentials is ${wholeDollars.format(info.buffer)}, and your logged savings do not go above that.`));
   } else if (info.moves.length === 0) {
     parts.push(makeElement("p", missing.length === 3
@@ -4195,17 +4392,34 @@ function showMoneyMoves(today) {
       : `You have about ${wholeDollars.format(info.spare)} above your emergency fund, but the room you typed is used or kept for your planned contributions. It can stay where it is.`));
   }
 
-  if (info.moves.length > 0) {
+  const makeMoveList = (moves) => {
     const list = makeElement("ol", undefined, "moves");
-    info.moves.forEach((move) => {
+    moves.forEach((move) => {
       const item = makeElement("li");
-      item.append(makeElement("strong", `${moveText(move)}.`), makeElement("p", moveReason(move, info), "hint"));
+      const button = makeButton("I made this move", () => openMoveDialog(move));
+      button.setAttribute("aria-label", `I made this move: ${moveText(move)}`);
+      item.append(makeElement("strong", `${moveText(move)}.`), makeElement("p", moveReason(move, info), "hint"), button);
       list.appendChild(item);
     });
-    parts.push(list, makeElement("p", `This keeps ${wholeDollars.format(info.buffer)}, three months of essentials, in Savings and Chequing.` +
-      (info.left >= SMALLEST_MOVE ? ` The other ${wholeDollars.format(info.left)} can stay where it is.` : "")));
+    return list;
+  };
+  const allMoves = [...info.moves, ...info.laterMoves];
 
-    if (info.moves.some((move) => move.type !== "debt")) {
+  if (info.moves.length > 0) {
+    const keepsThree = info.moves.some((move) => move.type !== "debt") || info.left >= SMALLEST_MOVE;
+    parts.push(makeMoveList(info.moves), makeElement("p", (keepsThree
+      ? `This keeps ${wholeDollars.format(info.buffer)}, three months of essentials, in Savings and Chequing.`
+      : `This keeps at least ${wholeDollars.format(info.essentials)}, one month of essentials, in Savings and Chequing. Once your high-interest debt is gone, build it up to three months, ${wholeDollars.format(info.buffer)}.`) +
+      (info.left >= SMALLEST_MOVE ? ` The other ${wholeDollars.format(info.left)} can stay where it is.` : "")));
+  }
+  if (info.laterMoves.length > 0) {
+    parts.push(makeElement("h3", "When your GIC matures"),
+      makeElement("p", "The app does not know your maturity dates. Wait until then, unless your bank lets you cash it early.", "hint"),
+      makeMoveList(info.laterMoves));
+  }
+
+  if (allMoves.length > 0) {
+    if (allMoves.some((move) => move.type !== "debt")) {
       const choices = makeElement("ul");
       [["Leave it there as savings or a GIC.", " Same low risk as today, with the tax benefit. Fits money you need within about 3 years."],
         ["Invest it, for example in broad funds or shares.", " Can grow more, but can also fall. Fits money you can leave alone for 5 to 10 years or more. The app does not choose investments for you."]
@@ -4221,8 +4435,7 @@ function showMoneyMoves(today) {
     ["Check that this Savings or GIC is not already inside a TFSA, RRSP or FHSA. If it is, leave it: taking it out can cost tax or room.",
       "Confirm your room in CRA My Account and your own records. Going over it costs 1% a month.",
       "Ask your bank about fees and the maturity date before you move a GIC.",
-      // The importer needs a real date, so the example shows today's
-      `Log both sides here. In Accounts, add the deposit. Then paste the withdrawal under Import, such as "Withdrew $500 from Savings on ${longDate(today)}".`
+      "Make the move at your bank. Then click \"I made this move\", so both sides are logged here."
     ].forEach((step) => steps.appendChild(makeElement("li", step)));
     parts.push(makeElement("h3", "Before and after you move it"), steps);
   }
@@ -4234,6 +4447,73 @@ function showMoneyMoves(today) {
   }
   box.replaceChildren(...parts);
 }
+
+// ----- "I made this move" -----
+//
+// Logs both sides of a move at once, so the same money is not suggested again.
+// It only records: the app never moves money.
+
+let openMove = null; // the move in the window
+
+function openMoveDialog(move) {
+  openMove = move;
+  byId("move-text").textContent = `${moveText(move)}.`;
+  byId("move-amount").value = move.amount;
+  byId("move-date").value = todayLocal();
+  byId("move-date").max = todayLocal();
+  byId("move-problem").textContent = "";
+  byId("move-dialog").showModal();
+}
+
+byId("move-cancel").addEventListener("click", () => byId("move-dialog").close());
+
+byId("move-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const { from, to, type, debtId } = openMove;
+  const amount = toCents(Number(byId("move-amount").value));
+  const date = byId("move-date").value;
+  const debt = debts.find((item) => item.id === debtId);
+  const list = groupByProduct()[from];
+  const balance = list ? toCents(summariseProduct(list).newest) : 0;
+
+  let problem = "";
+  if (!(amount > 0)) problem = "Type an amount above 0.";
+  else if (!isRealDate(date) || date > todayLocal()) problem = "The date must be today or earlier.";
+  else if (amount > balance) problem = `Your logged ${from} balance is ${money.format(balance)}. Update it first if you moved more.`;
+  else if (type === "debt" && !debt) problem = "This debt no longer exists.";
+  else if (debt && amount > debt.balance) problem = `You owe ${money.format(debt.balance)} on this debt.`;
+  byId("move-problem").textContent = problem;
+  if (problem) return;
+
+  const id = Math.max(Date.now(), ...entries.map((entry) => entry.id + 1));
+  const newEntries = [{ id, date, product: from, amount: -amount, previousBalance: null }];
+  if (type !== "debt") newEntries.push({ id: id + 1, date, product: type, amount, previousBalance: null });
+
+  // Two things are saved for a debt. If the second one fails, the first one goes back.
+  const debtsBefore = debts;
+  if (debt) {
+    const newDebts = debts.map((item) => (item === debt ? { ...item, balance: toCents(item.balance - amount) } : item));
+    save(DEBTS_KEY, newDebts);
+    debts = newDebts;
+  }
+  try {
+    save(ENTRIES_KEY, [...entries, ...newEntries]);
+  } catch (error) {
+    if (debt) {
+      debts = debtsBefore;
+      save(DEBTS_KEY, debts, true);
+      showEverything();
+    }
+    throw error;
+  }
+  entries = [...entries, ...newEntries];
+
+  byId("move-dialog").close();
+  showEverything();
+  byId("move-message").textContent = `Logged: ${money.format(amount)} from ${from} to ${to}. You can change it in History` +
+    `${debt ? " and in your debts" : ""}.`;
+  byId("move-message").focus();
+});
 
 // ----- JSON for Claude skills -----
 
@@ -4261,6 +4541,7 @@ function buildSnapshot() {
     },
     contributionRoom: { typed: profile && profile.room ? profile.room : null, leftNow: getRoom(today) },
     moneyMoves: picture && getMoneyMoves(today).moves,
+    moneyMovesWhenGicMatures: picture && getMoneyMoves(today).laterMoves,
     cashFlow36: picture && {
       startMonth: picture.plan.startMonth,
       assumptions: { inflationPct: picture.plan.inflationPct, returnPct: picture.plan.returnPct, raisePct: profile.income.raisePct },
@@ -4752,7 +5033,7 @@ const ADVICE_RULES = [
       ...info.moneyMoves.moves.filter((move) => move.type !== "debt").map((move) => `${moveText(move)}. ${moveReason(move, info.moneyMoves)}`),
       "First check that the money is not already inside a registered account, and confirm your room in CRA My Account.",
       "Then choose: leave it as savings or a GIC if you need it within about 3 years, or invest it if you can leave it for 5 to 10 years or more.",
-      "Log the deposit and the withdrawal here."
+      "Then click \"I made this move\" under Tax-efficient money moves, so both sides are logged here."
     ],
     impact: (info) => {
       const sum = (types) => info.moneyMoves.moves.filter((move) => types.includes(move.type)).reduce((total, move) => total + move.saved, 0);
@@ -4761,7 +5042,7 @@ const ADVICE_RULES = [
       if (sum(["TFSA"]) > 0) parts.push(`About ${wholeDollars.format(sum(["TFSA"]) * 3)} less tax on interest over 36 months, at ${EXAMPLE_INTEREST}% interest.`);
       return parts.join(" ");
     },
-    risks: "Going over your room costs 1% a month. RRSP withdrawals are taxed, and an FHSA is tax-free only for a first home. A GIC may not allow an early withdrawal.",
+    risks: "Going over your room costs 1% a month. RRSP withdrawals are taxed, and an FHSA is tax-free only for a first home.",
     source: "Account order, SOURCES.md, section 5, and CRA rules (canada.ca)"
   },
   {
@@ -5102,8 +5383,28 @@ async function giveFile(name, data) {
   return true;
 }
 
+// The version of the saved data. Raise it whenever something is added to the saved data,
+// so that an older copy of the app cannot drop the new part (specs/004 and specs/005).
+const BACKUP_VERSION = 2;
+const NEWER_DATA = "This data comes from a newer version of the app. Close and reopen the app, or reload the page, to get the new version.";
+
 function makeBackup(data) {
-  return { app: "canadian-finance-wizard", backupVersion: 1, data };
+  return { app: "canadian-finance-wizard", backupVersion: BACKUP_VERSION, data };
+}
+
+// The version in the text of a backup or an account. Files without one count as the first version.
+function readBackupVersion(text) {
+  try {
+    return Number(JSON.parse(text)?.backupVersion) || 1;
+  } catch (error) {
+    return 1; // damaged text is reported by readBackup
+  }
+}
+
+function newerDataError() {
+  const error = new Error(NEWER_DATA);
+  error.code = "NEWER_DATA";
+  return error;
 }
 
 byId("backup-save").addEventListener("click", async () => {
@@ -5130,6 +5431,7 @@ function readBackup(text) {
   const data = backup && backup.app === "canadian-finance-wizard" ? backup.data : null;
   const keys = data && typeof data === "object" ? BACKUP_KEYS.filter((key) => key in data) : null;
   if (keys === null) return { problems: ["This file is not a Finance Wizard backup."] };
+  if (Number(backup.backupVersion) > BACKUP_VERSION) return { problems: [NEWER_DATA] };
   return { data, problems: keys.flatMap((key) => checkSavedValue(key, data[key])) };
 }
 
@@ -5183,7 +5485,7 @@ let isSending = false;
 
 function saveAccount() {
   if (session) account.refreshToken = session.refreshToken;
-  save(ACCOUNT_KEY, account);
+  save(ACCOUNT_KEY, account, true);
   showAccount();
 }
 
@@ -5222,16 +5524,11 @@ function useAccountData(text, version) {
   if (problems.length > 0) throw new Error(`The data in your account has a problem. ${problems[0]}`);
   replaceSavedData(data);
   account.version = version;
+  account.dataVersion = BACKUP_VERSION;
   account.hasChanges = false;
   saveAccount();
-  entries = [];
-  goals = null;
   insights = null;
-  ledger = emptyLedger();
-  advice = null;
-  profile = null;
-  debts = [];
-  readAllSavedData();
+  reloadSavedData();
   fillGoalsForm();
   fillProfileForm();
   stopEditingDebt();
@@ -5257,11 +5554,16 @@ function noteCloudProblem(error) {
 async function sendChanges() {
   clearTimeout(sendTimer);
   if (!session || account.needsSignIn || !account.hasChanges || isSending) return;
+  if (account.dataVersion > BACKUP_VERSION) { // this copy of the app is too old to send
+    showAccount(newerDataError());
+    return;
+  }
   isSending = true;
   showAccount();
   const text = accountText();
   try {
     account.version = await cloudSave(session, text, account.version);
+    account.dataVersion = BACKUP_VERSION;
     account.hasChanges = accountText() !== text; // something may have changed while sending
     isSending = false;
     saveAccount();
@@ -5283,6 +5585,12 @@ async function getChanges() {
   if (!session || account.needsSignIn || isSending) return;
   try {
     const online = await cloudLoad(session);
+    // Remembered, so nothing is sent later either. A newer copy of the app clears it.
+    account.dataVersion = readBackupVersion(online.text);
+    if (account.dataVersion > BACKUP_VERSION) {
+      saveAccount();
+      throw newerDataError();
+    }
     if (online.version === account.version) {
       saveAccount();
       if (account.hasChanges) await sendChanges();
@@ -5342,6 +5650,7 @@ function showAccount(problem) {
 async function signIn(email, password) {
   const newSession = await cloudSignIn(email, password);
   const online = await cloudLoad(newSession); // also proves that this email is approved
+  if (readBackupVersion(online.text) > BACKUP_VERSION) throw newerDataError();
 
   if (account && account.uid !== newSession.uid) {
     throw new Error(`This user is linked to ${account.email}. To use another email, create another user first.`);
@@ -5393,7 +5702,7 @@ async function signOut() {
   if (choice === "cancel") return;
   if (account.hasChanges) await sendChanges();
   if (account.hasChanges || isSending) {
-    window.alert("Your latest changes are not saved online yet, so you are still signed in. Check your internet connection and try again.");
+    window.alert("Your latest changes are not saved online yet, so you are still signed in. Check your internet connection, reload the page and try again.");
     return;
   }
   clearTimeout(sendTimer);
@@ -5461,8 +5770,12 @@ async function startAccounts() {
     // Insights arrive by themselves on every device, so they are not a change to send
     if (!account || !BACKUP_KEYS.includes(key) || key === INSIGHTS_KEY) return;
     account.hasChanges = true;
-    saveAccount();
     sendSoon();
+    try {
+      saveAccount();
+    } catch (error) {
+      // No space for this note, but the change itself is saved and will be sent
+    }
   };
 
   // Another tab of this browser changed something: use it here too
@@ -5667,7 +5980,7 @@ let isUpdating = false;
 
 // Every part of the page that shows results
 const RESULT_IDS = [
-  "overview", "advice", "pace-hint", "profile-summary", "room-now", "money-moves", "debt-list", "cash-flow", "opportunities", "tax-facts-note", "performance", "peaks", "history", "macro-heading", "macro-content",
+  "overview", "advice", "pace-hint", "profile-summary", "room-now", "money-moves", "debt-list", "cash-flow", "opportunities", "tax-facts-note", "performance", "peaks", "history", "heatmap", "heatmap-year", "heatmap-details", "heatmap-legend", "macro-heading", "macro-content",
   "ledger-tables", "sim-account", "sim-product", "sim-summary", "sim-chart", "sim-table", "sim-notes",
   "sim-problems", "sim-scenarios", "compare-a", "compare-b", "compare-result"
 ];
@@ -5717,6 +6030,23 @@ function readAllSavedData() {
   ledger = { ...savedLedger, dim_tax_rules: addMissingRules(savedLedger.dim_tax_rules) };
 }
 
+// Forget what is on screen, and use only what is saved
+function reloadSavedData() {
+  entries = [];
+  goals = null;
+  ledger = emptyLedger();
+  advice = null;
+  profile = null;
+  debts = [];
+  readAllSavedData();
+}
+
+undoUnsaved = () => {
+  reloadSavedData();
+  showEverything();
+  showLedger();
+};
+
 function showLastUpdate() {
   const time = load(LAST_UPDATE_KEY, null);
   byId("update-time").textContent = Number.isFinite(time)
@@ -5754,7 +6084,7 @@ async function updateEverything() {
     showEverything();
     showInsights();
     showLedger();
-    save(LAST_UPDATE_KEY, Date.now());
+    save(LAST_UPDATE_KEY, Date.now(), true);
 
     showLastUpdate();
     message.classList.add("good");

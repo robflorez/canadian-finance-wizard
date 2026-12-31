@@ -19,6 +19,13 @@
   --chart-2: #b8720b;
   --chart-3: #00918f;
 
+  /* Balance heatmap, from the lowest balance to the highest */
+  --heat-1: #d3c4ef;
+  --heat-2: #ab8fdd;
+  --heat-3: #7f5bc0;
+  --heat-4: #55348b;
+  --heat-5: #2a1548;
+
   /* Fonts already on the computer, so nothing is downloaded */
   --heading-font: Bahnschrift, "DIN Alternate", "Segoe UI", system-ui, sans-serif;
   --body-font: "Segoe UI", system-ui, Arial, sans-serif;
@@ -1007,6 +1014,115 @@ dialog.wide-dialog {
   margin: 0;
 }
 
+/* Balance heatmap */
+.heatmap-year {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.heatmap-year select {
+  width: auto;
+  margin-top: 0;
+}
+
+.heat-row {
+  display: grid;
+  grid-template-columns: minmax(90px, 200px) repeat(12, 32px);
+  gap: 3px;
+  align-items: center;
+  margin-bottom: 3px;
+}
+
+.heat-heading {
+  font-size: 0.8rem;
+  color: var(--muted);
+  text-align: center;
+}
+
+.heat-name {
+  overflow: hidden;
+  padding-right: 8px;
+  font-size: 0.9rem;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.heat-cell {
+  aspect-ratio: 1;
+  background: var(--tint);
+  border-radius: 4px;
+}
+
+/* A square with a balance. The legend uses it too. */
+.heat {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  border-radius: 4px;
+}
+
+.heat.level-0 { background: var(--background); border: 2px solid var(--field-border); }
+.heat.level-1 { background: var(--heat-1); }
+.heat.level-2 { background: var(--heat-2); }
+.heat.level-3 { background: var(--heat-3); }
+.heat.level-4 { background: var(--heat-4); }
+.heat.level-5 { background: var(--heat-5); }
+
+/* No entry that month: a dot, dark on light squares and white on dark ones */
+.heat.carried::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 6px;
+  height: 6px;
+  margin: auto;
+  background: var(--text);
+  border-radius: 50%;
+}
+
+.heat.level-3.carried::after,
+.heat.level-4.carried::after,
+.heat.level-5.carried::after {
+  background: #fff;
+}
+
+.heat[aria-pressed="true"] {
+  z-index: 1;
+  outline: 3px solid var(--text);
+  outline-offset: 1px;
+}
+
+/* Keeps its height when empty, so the legend does not jump */
+#heatmap-details {
+  min-height: 3em;
+  margin: 12px 0;
+  font-weight: 600;
+}
+
+#heatmap-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  font-size: 0.85rem;
+}
+
+.heat-key {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.heat-key .heat {
+  flex: none;
+  width: 18px;
+  height: 18px;
+}
+
 /* Peak periods */
 .peaks {
   display: grid;
@@ -1166,29 +1282,92 @@ dialog.wide-dialog {
     align-items: flex-start;
   }
 
-  /* Edit and Delete stay in view while these tables scroll sideways */
-  #history td:last-child,
+  /* Heatmap: the name goes above its squares, so they are big enough to tap */
+  .heat-row {
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    gap: 2px;
+    margin-bottom: 8px;
+  }
+
+  .heat-name {
+    grid-column: 1 / -1;
+  }
+
+  .heat-heading .heat-name {
+    display: none;
+  }
+
+  /* History: each entry becomes a small block, so nothing is hidden or needs scrolling.
+     Product and amount, then date and previous balance, then the buttons. */
+  #history thead {
+    display: none;
+  }
+
+  #history table,
+  #history tbody {
+    display: block;
+  }
+
+  #history tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 2px 12px;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  #history td {
+    padding: 0;
+    border: 0;
+    overflow-wrap: anywhere;
+  }
+
+  #history td:nth-child(1) {
+    grid-area: 2 / 1;
+  }
+
+  #history td:nth-child(2) {
+    grid-area: 1 / 1;
+    font-weight: 600;
+    white-space: normal; /* long custom names wrap */
+  }
+
+  #history td:nth-child(3) {
+    grid-area: 1 / 2;
+    font-weight: 600;
+  }
+
+  #history td:nth-child(4) {
+    grid-area: 2 / 2;
+  }
+
+  #history td:nth-child(4)::before {
+    content: "Previous balance: ";
+  }
+
+  #history td:nth-child(5) {
+    grid-area: 3 / 1 / auto / span 2;
+    margin-top: 8px;
+  }
+
+  /* Edit and Delete stay in view while the debt table scrolls sideways */
   #debt-list td:last-child {
     position: sticky;
     right: 0;
     background: var(--background);
   }
 
-  #history .row-buttons,
   #debt-list .row-buttons {
     flex-direction: column;
   }
 
   /* Tighter, so the main columns and the buttons fit side by side */
-  #history th,
-  #history td,
   #debt-list th,
   #debt-list td {
     padding: 10px 4px;
     font-size: 0.8rem;
   }
 
-  #history .row-buttons button,
   #debt-list .row-buttons button {
     padding: 2px 8px;
     font-size: 0.8rem;

@@ -373,10 +373,50 @@ function groupMonths(months, size) {
   return groups;
 }
 
+// ---------- Balance heatmap (specs/011) ----------
+
+// The lowest balance of colour levels 1 to 5. Anything lower is level 0.
+const HEATMAP_LIMITS = [0.01, 1000, 5000, 15000, 50000];
+
+function balanceLevel(balance) {
+  return HEATMAP_LIMITS.filter((limit) => balance >= limit).length;
+}
+
+// One product's balance at the end of each month of a year, as a list of 12.
+//   list:  the product's entries, oldest first
+//   today: "YYYY-MM-DD". Later entries are left out.
+// Each month is { balance, count, lastDate }, where "count" is the number of entries that month.
+// It is null before the first entry and after the current month.
+function monthBalances(list, year, today) {
+  const months = [];
+  let balance = 0;
+  let lastDate = null;
+  let next = 0; // the next entry to read
+
+  for (let month = 1; month <= 12; month++) {
+    const name = `${year}-${String(month).padStart(2, "0")}`; // such as "2026-08"
+    let count = 0;
+    // Dates written this way can be compared as text
+    while (next < list.length && list[next].date <= today && list[next].date.slice(0, 7) <= name) {
+      const entry = list[next];
+      // Same rule as summariseProduct in app.js
+      balance = (entry.previousBalance ?? balance) + entry.amount;
+      lastDate = entry.date;
+      if (entry.date.slice(0, 7) === name) count++;
+      next++;
+    }
+    const isBlank = lastDate === null || name > today.slice(0, 7);
+    // Adding 0 turns -0 into 0
+    months.push(isBlank ? null : { balance: toCents(balance) + 0, count, lastDate });
+  }
+  return months;
+}
+
 // Lets Node load this file for tests. Browsers skip this line.
 if (typeof module !== "undefined") {
   module.exports = {
     runSimulation, presentValue, checkScenario, findTaxRule, ACCOUNT_TYPES, LIMITED_TYPES,
-    INCOME_TAX, estimateTakeHome, employerMatch, debtPayoff, projectCashFlow, groupMonths, addMonths
+    INCOME_TAX, estimateTakeHome, employerMatch, debtPayoff, projectCashFlow, groupMonths, addMonths,
+    HEATMAP_LIMITS, balanceLevel, monthBalances
   };
 }
