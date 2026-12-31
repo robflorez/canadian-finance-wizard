@@ -6,7 +6,7 @@
 //   isOfficial - true when the figure was read on the institution's own page
 
 const MARKET = {
-  version: 2,
+  version: 3,
   lastUpdated: "2026-12-31",
 
   benchmarks: {
@@ -14,6 +14,15 @@ const MARKET = {
       source: "https://www.bankofcanada.ca/core-functions/monetary-policy/key-interest-rate/" },
     inflation: { ratePct: 2.4, asOf: "2026-12-14", period: "November 2026", name: "Consumer Price Index, 12-month change", isOfficial: true,
       source: "https://www150.statcan.gc.ca/n1/daily-quotidien/261214/dq261214a-eng.htm" }
+  },
+
+  // Public pensions at 65, a month. "average" is for new CPP pensions; the QPP is about the same.
+  // OAS changes every three months. It goes down by "reducedPct" % of yearly income above "reducedFrom".
+  pensions: {
+    cpp: { average: 871.84, maximum: 1578.42, asOf: "2027-01-01", isOfficial: true, name: "CPP at 65",
+      source: "https://www.canada.ca/en/services/benefits/publicpensions/cpp/payment-amounts.html" },
+    oas: { monthly: 765.55, reducedFrom: 97801, reducedPct: 15, asOf: "2027-01-01", isOfficial: true, name: "OAS from 65 to 74, January to March 2027",
+      source: "https://www.canada.ca/en/employment-social-development/programs/pensions/pension/statistics/2027-quarterly-january-march.html" }
   },
 
   // Regular rates, without promotions. "condition" is what you must do to get the rate.

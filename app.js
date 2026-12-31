@@ -535,7 +535,9 @@ function makeTable(headings, rows) {
   const headRow = table.createTHead().insertRow();
   headings.forEach((heading) => {
     const value = typeof heading === "string" ? { text: heading } : heading;
-    headRow.appendChild(makeElement("th", value.text, value.className));
+    const cell = makeElement(value.text ? "th" : "td", value.text, value.className);
+    if (value.text) cell.scope = "col";
+    headRow.appendChild(cell);
   });
 
   const body = table.createTBody();
@@ -550,10 +552,42 @@ function makeTable(headings, rows) {
       const value = typeof cell === "string" ? { text: cell } : cell;
       tableRow.appendChild(makeElement("td", value.text, value.className));
     });
+    // The first cell names the row, so screen readers say it with each value
+    const first = tableRow.cells[0];
+    if (first.textContent && !first.querySelector("input, button")) first.setAttribute("role", "rowheader");
   });
 
   wrapper.appendChild(table);
   return wrapper;
+}
+
+// A table that becomes one block for each row on phones, so nothing is hidden at the side.
+// The roles keep it a table for screen readers when the look changes.
+function makeCardTable(headings, rows) {
+  const wrapper = makeTable(headings, rows);
+  const table = wrapper.querySelector("table");
+  table.className = "card-table";
+  table.setAttribute("role", "table");
+  const names = [...table.tHead.rows[0].cells].map((cell) => cell.textContent);
+  [...table.rows].forEach((row) => row.setAttribute("role", "row"));
+  [...table.tHead.rows[0].cells].filter((cell) => cell.textContent).forEach((cell) => cell.setAttribute("role", "columnheader"));
+  [...table.tBodies[0].rows].forEach((row) => [...row.cells].forEach((cell, index) => {
+    if (!cell.hasAttribute("role")) cell.setAttribute("role", "cell");
+    if (names[index]) cell.dataset.label = names[index];
+    if (cell.textContent === "—") cell.classList.add("none");
+  }));
+  return wrapper;
+}
+
+// A table too wide for phones. It scrolls sideways, also with the arrow keys, and says so.
+function makeWideTable(name, headings, rows) {
+  const wrapper = makeTable(headings, rows);
+  wrapper.tabIndex = 0;
+  wrapper.setAttribute("role", "region");
+  wrapper.setAttribute("aria-label", name);
+  const box = makeElement("div");
+  box.append(makeElement("p", "Swipe the table sideways to see every column.", "hint swipe-hint"), wrapper);
+  return box;
 }
 
 // Sort oldest first. Entries on the same date keep the order you added them.
@@ -622,51 +656,40 @@ function percent(value) {
   return `${value >= 0 ? "+" : ""}${value.toFixed(2)}%`;
 }
 
+// The answer in words, as { text, className }
+function getVerdict({ growth, inflation }) {
+  if (growth === null) return { text: "Needs a later previous balance" };
+  if (inflation === null) return { text: "Save your inflation rate" };
+  return growth > inflation
+    ? { text: "✅ Beating inflation", className: "good" }
+    : { text: "⚠️ Not beating inflation", className: "bad" };
+}
+
 function performanceRow(name, summary, className) {
-  let verdict = { text: "Needs a later previous balance" };
-
-  if (summary.growth !== null && summary.inflation === null) {
-    verdict = { text: "Save your inflation rate" };
-  } else if (summary.growth !== null) {
-    verdict = summary.growth > summary.inflation
-      ? { text: "✅ Beating inflation", className: "good" }
-      : { text: "⚠️ Not beating inflation", className: "bad" };
-  }
-
   return {
     className,
     cells: [
       name,
-      money.format(summary.baseline),
-      money.format(summary.added),
-      money.format(summary.newest),
-      summary.growth === null ? "—" : percent(summary.growth),
-      summary.inflation === null ? "—" : percent(summary.inflation),
-      verdict
+      getVerdict(summary), // the answer first, then the numbers behind it
+      amountCell(summary.growth === null ? "—" : percent(summary.growth)),
+      amountCell(summary.inflation === null ? "—" : percent(summary.inflation)),
+      amountCell(money.format(summary.newest)),
+      amountCell(money.format(summary.baseline)),
+      amountCell(money.format(summary.added))
     ]
   };
 }
 
-function showPerformance() {
-  const container = byId("performance");
-  container.replaceChildren();
-
-  if (entries.length === 0) {
-    container.appendChild(makeElement("p", "Add an entry to see your performance.", "hint"));
-    return;
-  }
-
+// Every product, and the whole portfolio, as { products: [[name, summary], ...], total }
+function getPerformance() {
   const groups = groupByProduct();
-  const rows = [];
+  const products = Object.keys(groups).sort().map((name) => [name, summariseProduct(groups[name])]);
   const total = { baseline: 0, added: 0, newest: 0, growth: null, inflation: null };
   let measuredMoney = 0; // money invested in products we can measure
   let totalGain = 0;
   let inflationGain = 0; // gain needed just to keep up with inflation
 
-  Object.keys(groups).sort().forEach((name) => {
-    const summary = summariseProduct(groups[name]);
-    rows.push(performanceRow(name, summary));
-
+  products.forEach(([, summary]) => {
     total.baseline += summary.baseline;
     total.added += summary.added;
     total.newest += summary.newest;
@@ -683,11 +706,22 @@ function showPerformance() {
     total.growth = totalGain / measuredMoney * 100;
     if (goals) total.inflation = inflationGain / measuredMoney * 100;
   }
-  rows.push(performanceRow("Overall portfolio", total, "total"));
+  return { products, total };
+}
 
-  container.appendChild(makeTable(
-    ["Product", "Starting balance", "Added since", "Newest balance", "Growth", "Inflation for period", "Result"],
-    rows
+function showPerformance() {
+  const container = byId("performance");
+  container.replaceChildren();
+
+  if (entries.length === 0) {
+    container.appendChild(makeElement("p", "Add an entry to see your performance.", "hint"));
+    return;
+  }
+
+  const { products, total } = getPerformance();
+  container.appendChild(makeCardTable(
+    ["Product", "Result", ...["Growth", "Inflation for period", "Newest balance", "Starting balance", "Added since"].map(amountHeading)],
+    [...products.map(([name, summary]) => performanceRow(name, summary)), performanceRow("Overall portfolio", total, "total")]
   ));
 }
 
@@ -1057,7 +1091,7 @@ function showHistory() {
   container.replaceChildren();
 
   if (entries.length === 0) {
-    container.appendChild(makeElement("p", "No entries yet. Use \"Add a contribution\" or \"Import a statement or screenshot\" above to add your first one.", "hint"));
+    container.appendChild(makeElement("p", "No entries yet. Use \"Add a contribution\" or \"Import a statement\" above to add your first one.", "hint"));
     return;
   }
 
@@ -1251,6 +1285,53 @@ function getAlerts(picture) {
   return alerts;
 }
 
+// The numbers people look for first (see specs/016/spec.md)
+function makeKeyNumbers(picture) {
+  const logged = toCents(getPerformance().total.newest);
+  const owed = toCents(debts.reduce((total, debt) => total + debt.balance, 0));
+  const grid = makeElement("div", undefined, "macro-grid six");
+  const addCard = (title, value, note, className = "") => grid.appendChild(makeMacroCard(
+    makeElement("h3", title), ...[value].flat().map((text) => makeElement("p", text, `big ${className}`)), makeElement("p", note, "hint")));
+
+  // Cash flow: a shortfall must not look like money left over
+  if (!picture) addCard("Left over each month", "—", "Fill in your profile to see this.");
+  else {
+    const lowest = Math.floor(Math.min(...picture.months.map((item) => item.net - item.bonus)));
+    const count = picture.deficits.length;
+    addCard(lowest < 0 ? "Short of money" : "Left over each month",
+      lowest < 0 ? `⚠ ${wholeDollars.format(-lowest)} a month` : wholeDollars.format(lowest),
+      count > 0 ? `In the tightest month. ${count} of the next 36 are short.` : "In the tightest of the next 36 months.", lowest < 0 ? "bad" : "");
+  }
+
+  // Growth against inflation
+  const { total } = getPerformance();
+  if (total.growth === null) {
+    addCard("Growth vs. inflation", "—", entries.length > 0 ? "Add a newer balance to measure your growth." : "Add an account to see this.");
+  } else {
+    const verdict = getVerdict(total);
+    addCard("Growth vs. inflation", percent(total.growth), total.inflation === null ? "Save your goals to compare it with inflation."
+      : `${verdict.text}. Prices: ${percent(total.inflation)} in the same time.`, verdict.className);
+  }
+
+  // Room, one line for each account
+  const room = Object.entries(getRoom(todayLocal()));
+  addCard("Contribution room left", room.length === 0 ? "—" : room.map(([type, { left, over }]) =>
+    over > 0 ? `⚠ ${type} ${wholeDollars.format(over)} over` : `${type} ${wholeDollars.format(Math.floor(left))}`),
+  room.length === 0 ? "Add your room in your profile to see this." : "After the deposits you logged.", room.length === 0 ? "" : "line");
+
+  // Debts, and when the last one ends
+  const open = picture ? picture.payoffs.filter(({ debt }) => debt.balance > 0) : [];
+  const countText = debts.length === 0 ? "No debts added." : `${debts.length} ${debts.length === 1 ? "debt" : "debts"}.`;
+  const last = open.map((item) => item.month).sort().pop();
+  addCard("Debts", money.format(owed), open.length === 0 ? countText
+    : open.some((item) => item.count === null) ? `${countText} ⚠ Not every debt gets paid off at today's payments.`
+    : `${countText} Paid off by ${monthLabel(last)} at today's payments.`);
+
+  addCard("Accounts", money.format(logged), entries.length > 0 ? "Latest balances you logged." : "Nothing logged yet.");
+  addCard("Accounts minus debts", money.format(toCents(logged - owed)), "Your home and other property are not included.");
+  return grid;
+}
+
 function showOverview() {
   const box = byId("overview");
   byId("overview-title").textContent = activeUser && activeUser.name !== "My profile" ? `Overview for ${activeUser.name}` : "Overview";
@@ -1259,26 +1340,13 @@ function showOverview() {
   const parts = [];
   if (steps.some((step) => !step.isDone)) parts.push(makeFirstSteps(steps));
 
-  if (entries.length > 0 || debts.length > 0 || picture) {
-    const logged = toCents(Object.values(groupByProduct()).reduce((total, list) => total + summariseProduct(list).newest, 0));
-    const owed = toCents(debts.reduce((total, debt) => total + debt.balance, 0));
-    const grid = makeElement("div", undefined, "macro-grid four");
-    [
-      ["Accounts", money.format(logged), entries.length > 0 ? "Latest balances you logged." : "Nothing logged yet."],
-      ["Debts", money.format(owed), debts.length === 0 ? "No debts added." : `${debts.length} ${debts.length === 1 ? "debt" : "debts"}.`],
-      ["Accounts minus debts", money.format(toCents(logged - owed)), "Your home and other property are not included."],
-      ["Left over each month", picture ? wholeDollars.format(Math.floor(Math.min(...picture.months.map((item) => item.net - item.bonus)))) : "—",
-        picture ? "In the tightest of the next 36 months." : "Fill in your profile to see this."]
-    ].forEach(([title, value, note]) => grid.appendChild(makeMacroCard(
-      makeElement("h3", title), makeElement("p", value, "big"), makeElement("p", note, "hint"))));
-    parts.push(grid);
+  const { steps: planSteps } = getPlan(todayLocal());
+  if (planSteps.length > 0) {
+    parts.push(makeMacroCard(makeElement("h3", `Your next step, of ${planSteps.length}`),
+      makeElement("p", planSteps[0].title, "big"), makeElement("p", planSteps[0].benefit), makeButton("See the full plan", () => goTo("advice"))));
   }
 
-  const targetCard = makeTargetCard();
-  if (targetCard) {
-    targetCard.append(makeButton("See every year", () => goTo("profile", "yearly-target")));
-    parts.push(makeElement("h3", "Yearly target"), targetCard);
-  }
+  if (entries.length > 0 || debts.length > 0 || picture) parts.push(makeKeyNumbers(picture));
 
   const alerts = getAlerts(picture);
   if (picture) {
@@ -1295,11 +1363,10 @@ function showOverview() {
     }
   }
 
-  const { steps: planSteps } = getPlan(todayLocal());
-  if (planSteps.length > 0) {
-    const card = makeMacroCard(makeElement("h3", `Your next step, of ${planSteps.length}`),
-      makeElement("p", planSteps[0].title, "big"), makeElement("p", planSteps[0].benefit), makeButton("See the full plan", () => goTo("advice")));
-    parts.push(makeElement("h3", "Advice"), card);
+  const targetCard = makeTargetCard();
+  if (targetCard) {
+    targetCard.append(makeButton("See every year", () => goTo("profile", "yearly-target")));
+    parts.push(makeElement("h3", "Yearly target"), targetCard);
   }
 
   const actions = makeElement("div", undefined, "macro-buttons");
@@ -1315,6 +1382,7 @@ function showEverything() {
   // Empty tables would only be clutter for a new user
   byId("performance-card").hidden = entries.length === 0;
   byId("peaks-card").hidden = entries.length === 0;
+  if (entries.length === 0) openForm("entry-part"); // the first thing to do in Accounts
   showOpportunities();
   showPerformance();
   showPeaks();
@@ -1338,23 +1406,49 @@ function checkAges() {
   );
 }
 
+// Your age today. It was typed on "ageDate", and goes up one each year after that.
+// The birthday is not asked, so it can be up to a year behind.
+function ageNow(today = todayLocal()) {
+  const { currentAge, ageDate } = goals;
+  if (!ageDate) return currentAge;
+  const years = Number(today.slice(0, 4)) - Number(ageDate.slice(0, 4)) - (today.slice(5) < ageDate.slice(5) ? 1 : 0);
+  return currentAge + Math.max(0, years);
+}
+
+// Goals saved before 2026-12-31 have no date for the age: start counting today
+function dateTheAge() {
+  if (!goals || goals.ageDate || damagedKeys.has(GOALS_KEY)) return;
+  goals = { ...goals, ageDate: todayLocal() };
+  try {
+    save(GOALS_KEY, goals, true);
+  } catch (error) {
+    // No space. It is tried again the next time.
+  }
+}
+
 byId("current-age").addEventListener("input", checkAges);
 byId("retirement-age").addEventListener("input", checkAges);
 
 byId("goal-form").addEventListener("submit", (event) => {
   event.preventDefault(); // stop the page from reloading
 
+  const typedAge = Number(byId("current-age").value);
+  // The same age as today keeps its old date, so saving again does not make you younger
+  const isSameAge = goals !== null && goals.ageDate && ageNow() === typedAge;
   goals = {
-    currentAge: Number(byId("current-age").value),
+    currentAge: isSameAge ? goals.currentAge : typedAge,
+    ageDate: isSameAge ? goals.ageDate : todayLocal(),
     retirementAge: Number(byId("retirement-age").value),
     targetAmount: Number(byId("target-amount").value),
-    inflationRate: Number(byId("inflation-rate").value)
+    inflationRate: Number(byId("inflation-rate").value),
+    cppMonthly: readNumber("cpp-monthly"),
+    canadaYears: readNumber("canada-years")
   };
   save(GOALS_KEY, goals);
 
+  fillGoalsForm(); // closes the form and shows the result below it
   byId("goal-message").textContent = "Goals saved.";
   showEverything(); // the inflation rate may have changed, and the plan uses the goals
-  if (!yearlyTarget) fillTargetForm();
   showTargetSuggestion();
   showProfileHints(); // the ages
 });
@@ -1532,7 +1626,7 @@ function fillTargetForm() {
   byId("t-goal").value = target?.goal ?? "retirement";
   byId("t-name").value = target?.name ?? "";
   byId("t-amount").value = target?.amount ?? "";
-  byId("t-end").value = target?.endYear ?? (goals ? year + goals.retirementAge - goals.currentAge : "");
+  byId("t-end").value = target?.endYear ?? (goals ? year + goals.retirementAge - ageNow() : "");
   byId("t-end").max = year + 90;
   byId("t-start").value = target?.startYear ?? year;
   byId("t-start").min = Math.min(year, target?.startYear ?? year, ...firstEntry);
@@ -1643,6 +1737,7 @@ byId("entry-product").addEventListener("change", showCustomLabel);
 
 // Put an entry in the form, so it can be changed
 function startEditingEntry(entry) {
+  openForm("entry-part");
   editingEntryId = entry.id;
   const options = [...byId("entry-product").options].map((option) => option.value);
   const isCustom = entry.product === "custom" || !options.includes(entry.product);
@@ -1681,6 +1776,18 @@ function stopEditingEntry() {
   byId("entry-submit").textContent = "Add entry";
   byId("entry-cancel").hidden = true;
 }
+
+// The two forms in Accounts are hidden until they are needed. Closing one hides it again.
+function openForm(id) {
+  byId(id).closest(".on-demand").hidden = false;
+  byId(id).open = true;
+}
+
+["entry-part", "import"].forEach((id) => byId(id).addEventListener("toggle", (event) => {
+  if (!event.target.open) event.target.closest(".on-demand").hidden = true;
+}));
+byId("entry-open").addEventListener("click", () => goTo("accounts", "entry-form"));
+byId("import-open").addEventListener("click", () => goTo("accounts", "import"));
 
 byId("entry-cancel").addEventListener("click", () => {
   stopEditingEntry();
@@ -4434,6 +4541,7 @@ function loadChecked(key, check, fallback) {
 let profile = null;
 let debts = [];
 let cashView = 12; // months in each table row: 1, 3 or 12
+let showsRefunds = false; // also show expected tax refunds in the cash flow. Never used in the advice.
 
 // ----- Account details -----
 //
@@ -4535,7 +4643,17 @@ function readPath(data, path) {
   return path.split(".").reduce((part, key) => (part ? part[key] : undefined), data);
 }
 
+// Says that the form has changes that are not saved, so that they are not lost by surprise
+function setUnsaved(isUnsaved) {
+  byId("profile-unsaved").textContent = isUnsaved ? "Not saved yet" : "";
+}
+byId("profile-form").addEventListener("input", () => {
+  byId("profile-message").textContent = "";
+  setUnsaved(true);
+});
+
 function fillProfileForm() {
+  setUnsaved(false);
   roomWasTyped = false;
   ROOM_INPUTS.forEach(([id, type]) => { byId(id).value = profile?.room?.[type] ?? ""; });
   byId("p-room-date").value = profile?.room?.date ?? todayLocal();
@@ -4612,6 +4730,7 @@ function readFutureForm(problems) {
       const years = readNumber(`p-f${row}-year`) - thisYear();
       if (years > 0 && years <= 60) byId(`p-f${row}-gross`).value = Math.round(gross * Math.pow(1 + rate / 100, years) / 100) * 100;
     }
+    setUnsaved(true);
     showProfileHints();
     byId("p-rises-hint").textContent = `Example "${name}": pay grows ${toCents(rate)}% a year. ` + byId("p-rises-hint").textContent;
   }));
@@ -4656,7 +4775,7 @@ function showProfileHints() {
     const count = readNumber(`p-f${row}-year`) - thisYear();
     const isGood = Number.isInteger(count) && count > 0;
     const pay = readNumber(`p-f${row}-gross`);
-    hint(`p-f${row}-title`, isGood ? `In ${count} year${count === 1 ? "" : "s"}${goals ? `, at age ${goals.currentAge + count}` : ""}` : "Choose a later year");
+    hint(`p-f${row}-title`, isGood ? `In ${count} year${count === 1 ? "" : "s"}${goals ? `, at age ${ageNow() + count}` : ""}` : "Choose a later year");
     const change = gross && pay ? Math.round((pay / gross - 1) * 100) : null;
     hint(`p-f${row}-hint`, change === null ? "Leave empty to use only your usual raise."
       : `${change >= 0 ? `${change}% more` : `${-change}% less`} than today.`);
@@ -4665,10 +4784,42 @@ function showProfileHints() {
     ? `If your pay goes up 10%, your ${dollars(total)} a month becomes ${dollars(total * 1.1)}.`
     : `Your ${dollars(total)} a month stays the same.`);
 
+  showPartStatus(total);
   const growth = readNumber("p-return");
   hint("p-return-hint", growth === null ? "" : `$10,000 becomes ${dollars(10000 * (1 + growth / 100))} after one year.`);
 }
 byId("profile-form").addEventListener("input", showProfileHints);
+
+// A few words beside the name of each part of the form, so it can stay closed
+function showPartStatus(monthly) {
+  const isFilled = (...ids) => ids.every((id) => byId(id).value.trim() !== "");
+  const count = (ids) => ids.filter((id) => isFilled(id)).length;
+  const rooms = count(ROOM_INPUTS.map(([id]) => id));
+  const plans = count(PLAN_SELECTS.map(([id]) => id));
+  const futures = [1, 2, 3].filter((row) => isFilled(`p-f${row}-gross`) || isFilled(`p-f${row}-employer`)).length;
+  const hasMatch = isFilled("p-match-rate", "p-yours") && (isFilled("p-match-limit") || isFilled("p-match-cap"));
+  const TO_DO = "To fill in";
+  const states = {
+    income: isFilled("p-province", "p-expenses") && (isFilled("p-gross") || isFilled("p-net")) ? "✓ Complete" : TO_DO,
+    match: !byId("p-match").checked ? "None" : hasMatch ? "✓ Complete" : TO_DO,
+    room: rooms > 0 ? `✓ ${rooms} of 3` : "Optional",
+    monthly: monthly > 0 ? `✓ ${wholeDollars.format(monthly)} a month` : "Nothing planned",
+    future: futures > 0 ? `✓ ${futures} later year${futures === 1 ? "" : "s"}` : "Optional",
+    goal: plans === 3 ? "✓ Complete" : plans === 0 ? TO_DO : `${plans} of 3`,
+    assumptions: isFilled("p-return", "p-high") ? "✓ Complete" : TO_DO
+  };
+  Object.entries(states).forEach(([name, text]) => {
+    const label = byId(`part-${name}`);
+    label.textContent = text;
+    label.className = text === TO_DO ? "part-state to-do" : "part-state";
+  });
+}
+
+// One part open at a time
+const formParts = [...byId("profile-form").querySelectorAll("details")];
+formParts.forEach((part) => part.addEventListener("toggle", () => {
+  if (part.open) formParts.filter((other) => other !== part).forEach((other) => { other.open = false; });
+}));
 
 let roomWasTyped = false; // since the form was filled in or saved
 
@@ -4747,6 +4898,7 @@ byId("profile-form").addEventListener("submit", (event) => {
   save(PROFILE_KEY, newProfile);
   profile = newProfile;
   roomWasTyped = false;
+  setUnsaved(false);
   byId("profile-message").textContent = "Profile saved.";
   if (goals) byId("profile-message").append(" ", makeButton("See the road to your goal", () => goTo("profile", "goal-path")));
   showEverything();
@@ -4775,6 +4927,7 @@ function startEditingDebt(debt) {
   byId("debt-balance").value = debt.balance;
   byId("debt-apr").value = debt.apr;
   byId("debt-payment").value = debt.minPayment;
+  byId("debt-part").open = true;
   byId("debt-title").textContent = "Edit debt";
   byId("debt-submit").textContent = "Save changes";
   byId("debt-cancel").hidden = false;
@@ -4912,31 +5065,67 @@ function showDebts() {
     };
   });
   byId("debt-list").replaceChildren(rows.length > 0
-    ? makeTable(["Debt", amountHeading("Balance"), amountHeading("APR"), amountHeading("Minimum payment"), ""], rows)
+    ? makeCardTable(["Debt", amountHeading("Balance"), amountHeading("APR"), amountHeading("Minimum payment"), ""], rows)
     : makeElement("p", "No debts yet. Add credit cards, loans and lines of credit below. If you have none, leave this empty.", "hint"));
 }
 
-// One bar for each month
+// One bar for each month, with a scale in dollars. Tap a bar, or move the slider, to read a month.
 function makeFlowChart(months) {
   const values = months.map((item) => item.net);
   const highest = Math.max(0, ...values);
-  const range = highest - Math.min(0, ...values) || 1;
+  const lowest = Math.min(0, ...values);
+  const range = highest - lowest || 1;
   const chart = makeElement("div", undefined, "flow-chart");
   chart.setAttribute("role", "img");
-  chart.setAttribute("aria-label", "Money left over or short in each of the 36 months. The table below has the same numbers.");
+  chart.setAttribute("aria-label", "Money left over or short in each of the 36 months. The slider and the table below have the same numbers.");
   months.forEach((item) => {
     const column = makeElement("div");
-    column.title = `${monthLabel(item.month)}: ${money.format(item.net)}`;
     const bar = makeElement("span", undefined, item.net < 0 ? "short" : "");
     bar.style.top = `${(highest - Math.max(0, item.net)) / range * 100}%`;
     bar.style.height = `${Math.abs(item.net) / range * 100}%`;
     column.appendChild(bar);
     chart.appendChild(column);
   });
+
+  // The scale: zero, and the highest and lowest month when they are not too close to it
+  const scale = makeElement("div", undefined, "flow-scale");
+  scale.setAttribute("aria-hidden", "true");
+  [0, highest, lowest].filter((value, index) => index === 0 || Math.abs(value) / range > 0.12).forEach((value) => {
+    const label = makeElement("span", wholeDollars.format(value));
+    label.style.top = `${(highest - value) / range * 100}%`;
+    scale.appendChild(label);
+  });
+  const zero = makeElement("i", undefined, "flow-zero");
+  zero.style.top = `${highest / range * 100}%`;
+  chart.appendChild(zero);
+
   const years = makeElement("div", undefined, "flow-years");
   [1, 2, 3].forEach((year) => years.appendChild(makeElement("span", `Year ${year}`)));
-  const box = makeElement("div");
-  box.append(chart, years);
+
+  const details = makeElement("p", undefined, "flow-month");
+  const slider = makeElement("input");
+  slider.type = "range";
+  slider.min = 0;
+  slider.max = months.length - 1;
+  slider.setAttribute("aria-label", "Month");
+  const choose = (index) => {
+    const { month, net } = months[index];
+    const text = net < 0 ? `${monthLabel(month)}: ⚠ ${money.format(-net)} short` : `${monthLabel(month)}: ${money.format(net)} left over`;
+    slider.value = index;
+    slider.setAttribute("aria-valuetext", text);
+    details.textContent = text;
+    details.className = net < 0 ? "flow-month bad" : "flow-month";
+    [...chart.children].forEach((column, position) => column.classList.toggle("chosen", position === index));
+  };
+  slider.addEventListener("input", () => choose(Number(slider.value)));
+  chart.addEventListener("click", (event) => {
+    const { left, width } = chart.getBoundingClientRect();
+    choose(Math.min(months.length - 1, Math.max(0, Math.floor((event.clientX - left) / width * months.length))));
+  });
+  choose(Math.max(0, values.findIndex((value) => value < 0))); // the first short month, or the first month
+
+  const box = makeElement("div", undefined, "flow-box");
+  box.append(scale, chart, years, slider, details);
   return box;
 }
 
@@ -4970,7 +5159,31 @@ function showCashFlow(picture) {
       makeButton("Go to your profile", () => goTo("profile", "profile-form"), ""));
     return;
   }
-  const { months, deficits, plan } = picture;
+  const { plan } = picture;
+  const deductible = plan.income.grossAnnual ? profile.planned.RRSP + profile.planned.FHSA : 0;
+  const withRefunds = showsRefunds && deductible > 0;
+  const months = withRefunds ? projectCashFlow({ ...plan, deductible }) : picture.months;
+  const deficits = months.filter((item) => item.net < 0);
+  const refunds = months.filter((item) => item.refund > 0);
+
+  const refundBox = makeElement("label", undefined, "check");
+  const refundInput = makeElement("input");
+  refundInput.type = "checkbox";
+  refundInput.id = "show-refunds";
+  refundInput.checked = withRefunds;
+  refundInput.disabled = deductible === 0;
+  refundInput.addEventListener("change", () => {
+    showsRefunds = refundInput.checked;
+    showCashFlow(getPicture(todayLocal()));
+    byId("show-refunds").focus();
+  });
+  refundBox.append(refundInput, "Add the tax refunds I could get in April");
+  const refundNote = makeElement("p", deductible === 0
+    ? "Needs your yearly pay before tax, and a monthly RRSP or FHSA plan outside work, in your profile."
+    : withRefunds
+    ? `Expected: ${refunds.map((item) => `${money.format(item.refund)} in ${monthLabel(item.month)}`).join(", ")}. Only for the deposits in this projection. ` +
+      "It depends on the rest of your tax return, so your advice never counts on it."
+    : "Refunds are left out until you add them, because they are not certain.", "hint");
 
   const status = deficits.length > 0
     ? makeElement("p", `⚠ ${deficits.length} of 36 months are short of money. The first is ${monthLabel(deficits[0].month)}, by ${money.format(-deficits[0].net)}.`, "bad")
@@ -5008,6 +5221,7 @@ function showCashFlow(picture) {
 
   box.replaceChildren(
     status,
+    refundBox, refundNote,
     makeElement("h3", "Money left over each month"),
     makeFlowChart(months),
     makeElement("h3", "Debt paid off and savings added"),
@@ -5015,10 +5229,10 @@ function showCashFlow(picture) {
     ...(payoffs.children.length > 0 ? [makeElement("h3", "When each debt ends"), payoffs] : []),
     makeElement("h3", "Breakdown"),
     pills,
-    makeTable(["Period", ...["Income", "Living expenses", "Debt payments", "Your contributions", "Left over", "Debt left", "Savings added"].map(amountHeading)], rows),
+    makeWideTable("Cash flow breakdown", ["Period", ...["Income", "Living expenses", "Debt payments", "Your contributions", "Left over", "Debt left", "Savings added"].map(amountHeading)], rows),
     makeElement("p", `Uses ${plan.inflationPct}% inflation (${goals ? "from your goals" : "until you save your goals"}) and a ${plan.returnPct}% yearly return. ` +
       "Raises and inflation are applied once a year. Savings added include the employer match and growth. A payment that ends is left over, not saved. " +
-      "Estimates only: a month with an extra payday is not shown apart, and tax refunds are left out.", "hint")
+      "Estimates only: a month with an extra payday is not shown apart.", "hint")
   );
 }
 
@@ -5148,6 +5362,25 @@ function countMonths(value) {
   return `${count} month${count === 1 ? "" : "s"}`;
 }
 
+// Is your tax rate likely to be much higher later? Then an RRSP deduction is worth more later,
+// so the TFSA comes first (SOURCES.md, section 5). Returns { now, later, year }, or null.
+// Future pay changes only the order. It is never counted as money you have.
+const TAX_RATE_JUMP = 5; // points
+function getTaxJump(picture, today) {
+  if (!picture || !picture.tax) return null;
+  const { income, future } = profile;
+  const thisYearNumber = Number(today.slice(0, 4));
+  const last = goals ? thisYearNumber + goals.retirementAge - ageNow(today) : Infinity;
+  const rates = (future?.steps ?? []).filter((step) => step.grossAnnual && step.year > thisYearNumber && step.year < last).map((step) => {
+    // Brackets rise with prices, so compare in today's dollars
+    const gross = step.grossAnnual / Math.pow(1 + picture.plan.inflationPct / 100, step.year - thisYearNumber);
+    return { year: step.year, ratePct: estimateTakeHome(gross, income.province, planContribution(profile.employer, gross)).marginalRatePct };
+  });
+  const highest = highestRate(rates, (item) => item.ratePct);
+  if (!highest || highest.ratePct < picture.tax.marginalRatePct + TAX_RATE_JUMP) return null;
+  return { now: picture.tax.marginalRatePct, later: highest.ratePct, year: highest.year };
+}
+
 // How much more you need to contribute each month for the full match
 function matchGap({ match, yours }) {
   return Math.max(0, match.needed - yours) / 12;
@@ -5169,6 +5402,10 @@ function getPlan(today) {
   const isShort = picture !== null && picture.deficits.length > 0;
   const surplus = picture ? picture.safeSurplus : 0;
   const plannedMonthly = picture ? Math.floor(picture.plannedMonthly) : 0;
+
+  const taxJump = getTaxJump(picture, today);
+  const order = taxJump ? ["FHSA", "TFSA", "RRSP"] : ["FHSA", "RRSP", "TFSA"];
+  const orderNote = taxJump ? [`Why the TFSA is before the RRSP: your tax rate could go from ${taxJump.now}% to about ${taxJump.later}% by ${taxJump.year}. An RRSP deduction would save you more then.`] : [];
 
   const steps = [];
   const later = [];
@@ -5441,7 +5678,7 @@ function getPlan(today) {
   ]);
 
   if (canInvest) {
-    ["FHSA", "RRSP", "TFSA"].forEach((type) => {
+    order.forEach((type) => {
       const choice = inside(type);
       const sent = take(limits[type](), fund, (account, amount) => {
         const isDeducted = type !== "TFSA";
@@ -5463,6 +5700,7 @@ function getPlan(today) {
           oneTime,
           etfs: choice.etfs,
           how: [
+            ...(type === "TFSA" ? orderNote : []),
             `Confirm your ${type} room in CRA My Account. Going over it costs 1% a month.`,
             ...(type === "FHSA" ? ["You need to be a first-time home buyer to open one."] : []),
             ...insideSteps(choice),
@@ -5579,7 +5817,7 @@ function getPlan(today) {
       const lifetime = type === "FHSA" ? free("FHSA") + added : Infinity;
       return Math.min(lifetime, room[type].left + added - usedRoom[type] - (planned[type] + (type === "RRSP" ? work : 0)) * 12);
     };
-    ["FHSA", "RRSP", "TFSA", "Savings"].forEach((type) => {
+    [...order, "Savings"].forEach((type) => {
       let most = Infinity;
       if (type !== "Savings") most = yearRoom(type) / 12;
       if (type === "RRSP") most = usesRrsp ? Math.min(most, aboveBracket() / 12) : 0;
@@ -5604,6 +5842,7 @@ function getPlan(today) {
         oneTime,
         etfs: choice.etfs,
         how: [
+          ...(type === "TFSA" ? orderNote : []),
           ...(type === "Savings" ? ["Check CRA My Account for unused TFSA, RRSP or FHSA room, and add it to your profile."]
             : [`Confirm your ${type} room in CRA My Account.`]),
           ...insideSteps(choice),
@@ -5641,7 +5880,7 @@ function getPlan(today) {
 
   const active = steps.filter((step) => !step.isWaiting);
   return {
-    today, picture, accounts, steps, later, chosen, room, taxRate, essentials, fund, logged, hasDebtLeft, needsExpenses, isShort,
+    today, picture, taxJump, accounts, steps, later, chosen, room, taxRate, essentials, fund, logged, hasDebtLeft, needsExpenses, isShort,
     yearly: toCents(active.reduce((total, step) => total + (step.yearly || 0), 0)),
     oneTime: toCents(active.reduce((total, step) => total + (step.oneTime || 0), 0)),
     cashLeft: totalOf(cash)
@@ -5855,6 +6094,7 @@ function showMissing(plan) {
     });
     parts.push(makeElement("p", "Answer what you know. Until then, the plan uses careful assumptions, shown under each question.", "hint"), form);
   }
+  if (!profile || entries.length === 0) byId("missing-card").open = true; // there are no steps without these
   if (profile && isRoomOld(plan.today)) {
     parts.push(makeElement("p", "⚠ Your contribution room is from an earlier year. Update it to include this year's new RRSP and FHSA room.", "hint"),
       makeButton("Update contribution room", () => goTo("profile", "p-room")));
@@ -5877,7 +6117,7 @@ function showAccountDetails(plan) {
     };
   });
   byId("account-details").replaceChildren(rows.length > 0
-    ? makeTable(["Account", "Bank or company", "Holds", amountHeading("Rate or fee"), "GIC maturity", ""], rows)
+    ? makeCardTable(["Account", "Bank or company", "Holds", amountHeading("Rate or fee"), "GIC maturity", ""], rows)
     : makeElement("p", "Your accounts appear here once they have a balance.", "hint"));
 }
 
@@ -5968,12 +6208,18 @@ function makeStackTable(headings, rows) {
   return wrapper;
 }
 
-function makeStepCard(step) {
+// One step. Its title and benefit always show, and the rest opens.
+function makeStepCard(step, isOpen) {
   const item = makeElement("li", undefined, "macro-card plan-step");
+  const card = makeElement("details");
+  card.open = isOpen;
+  const summary = makeElement("summary");
   const heading = makeElement("h4", step.title);
   if (step.when) heading.appendChild(makeElement("span", step.when, "tag"));
+  summary.append(heading, makeElement("p", step.benefit)); // shown when closed too
+  item.appendChild(card);
   const facts = makeElement("dl");
-  [["Amount", step.amount], ["From", step.from], ["To", step.to], ["Use", step.instrument], ["Benefit", step.benefit]].forEach(([name, text]) =>
+  [["Amount", step.amount], ["From", step.from], ["To", step.to], ["Use", step.instrument]].forEach(([name, text]) =>
     facts.append(makeElement("dt", name), makeElement("dd", text)));
 
   const more = makeElement("details");
@@ -5981,37 +6227,37 @@ function makeStepCard(step) {
   step.how.forEach((text) => how.appendChild(makeElement("li", text)));
   more.append(makeElement("summary", step.etfs && step.etfs.length > 0 ? "How to do it, and ETFs to compare" : "How to do it"), how);
   if (step.etfs && step.etfs.length > 0) more.appendChild(makeEtfTable(step.etfs));
-  item.append(heading, facts, more);
+  card.append(summary, facts, more);
 
   if (step.move) {
     const button = makeButton("I made this move", () => openMoveDialog(step.move));
     button.setAttribute("aria-label", `I made this move: ${moveText(step.move)}`);
-    item.appendChild(button);
+    card.appendChild(button);
   } else if (step.editAccount) {
     const button = makeButton("Update account details", () => openDetailsDialog(step.editAccount));
     button.setAttribute("aria-label", `Update the details of ${step.editAccount}`);
-    item.appendChild(button);
+    card.appendChild(button);
   }
   return item;
 }
 
 function showPlanSteps(plan) {
   const parts = [];
-  const makeList = (steps) => {
+  const makeList = (steps, opensFirst) => {
     const list = makeElement("ol", undefined, "plan-steps");
-    steps.forEach((step) => list.appendChild(makeStepCard(step)));
+    steps.forEach((step, index) => list.appendChild(makeStepCard(step, opensFirst && index === 0)));
     return list;
   };
   if (plan.accounts.length === 0 && !plan.picture) {
     parts.push(makeElement("p", "Your steps appear here once you add your profile and accounts.", "hint"));
   } else {
     if (plan.needsExpenses) parts.push(makeElement("p", "⚠ Your monthly living expenses are missing, so no money is moved into debts or registered accounts yet.", "bad"));
-    parts.push(plan.steps.length > 0 ? makeList(plan.steps)
+    parts.push(plan.steps.length > 0 ? makeList(plan.steps, true)
       : makeElement("p", "✅ No step is worth $10 a year or more right now, with what the app knows."));
   }
   if (plan.later.length > 0) {
     parts.push(makeElement("h3", "When your GIC matures"),
-      makeElement("p", "Not counted in the totals above. Wait for the date, unless your bank lets you cash it early.", "hint"), makeList(plan.later));
+      makeElement("p", "Not counted in the totals above. Wait for the date, unless your bank lets you cash it early.", "hint"), makeList(plan.later, false));
   }
   byId("plan-steps").replaceChildren(...parts);
 }
@@ -6029,6 +6275,10 @@ function showDiagnostic(plan) {
     const average = (picture.tax.incomeTax / gross * 100).toFixed(1);
     lines.push(["Income tax", `On ${wholeDollars.format(gross)} in ${picture.provinceName}, you pay about ${wholeDollars.format(picture.tax.incomeTax)} a year in federal and provincial tax. ` +
       `That is ${average}% on average, and ${picture.tax.marginalRatePct}% on your next dollar. Each $1,000 in an RRSP or FHSA saves about ${wholeDollars.format(picture.tax.marginalRatePct * 10)}.`]);
+    const jump = plan.taxJump;
+    lines.push(["RRSP or TFSA first", jump
+      ? `TFSA first. With the pay you expect, your tax rate could go from ${jump.now}% to about ${jump.later}% by ${jump.year}, so an RRSP deduction would save you more then. If that pay is not likely, change it in your profile.`
+      : `RRSP first, but only for income above the lowest federal bracket (${wholeDollars.format(INCOME_TAX.federal.brackets[1][0])}). The rest goes to the TFSA. If you expect a much higher income, add it to your profile, because that can change the order.`]);
   }
   plan.accounts.filter((item) => item.kind === "cash").forEach((item) => {
     const { earned, lost, real } = cashErosion(item.balance, item.rate, cpi);
@@ -6056,8 +6306,8 @@ function showDiagnostic(plan) {
 
 // "At $500 a month, you could have about ..." Null until there are goals and a profile.
 function goalProgress(plan) {
-  if (!goals || !plan.picture) return null;
   const road = getRoad(plan.today);
+  if (!road) return null;
   const [low, middle, high] = [road.low, road.end, road.high].map((value) => wholeDollars.format(value));
   const { rate, years } = road;
   const tax = road.afterTax < road.end ? ` After tax, that is about ${wholeDollars.format(road.afterTax)}.` : "";
@@ -6072,9 +6322,12 @@ function goalProgress(plan) {
 function getRoad(today) {
   const picture = getPicture(today);
   if (!goals || !picture) return null;
+  const years = goals.retirementAge - ageNow(today);
+  if (years <= 0) return null;
   const { income, employer, assumptions, future } = profile;
-  const startYear = Number(today.slice(0, 4));
-  const years = Math.max(1, goals.retirementAge - goals.currentAge);
+  // The first month is the next one, like in the cash flow
+  const [startYear, startMonth] = picture.plan.startMonth.split("-").map(Number);
+  const firstMonths = 13 - startMonth;
   const atWork = (picture.yours + picture.match.received) / 12;
   const accounts = getAccounts(today).filter((item) => item.type !== "Chequing");
   const isTaxed = (type) => type === "RRSP" || type === "FHSA";
@@ -6102,9 +6355,9 @@ function getRoad(today) {
   const plan = {
     opening: 0, planned: 0, pots: potsWith(planned),
     grossAnnual: income.grossAnnual, raisePct: income.raisePct, employer,
-    returnPct: assumptions.returnPct, inflationPct: goals.inflationRate, years, startYear,
+    returnPct: assumptions.returnPct, inflationPct: goals.inflationRate, years, startYear, firstMonths,
     risesWithPay: future?.risesWithPay ?? true,
-    steps: (future?.steps ?? []).filter((step) => step.year > startYear && step.year < startYear + years) // while still working
+    steps: (future?.steps ?? []).filter((step) => step.year > Number(today.slice(0, 4)) && step.year < startYear + years) // while still working
   };
   const endOf = (changes) => lastOf(goalPath({ ...plan, ...changes })).real;
   const path = goalPath(plan);
@@ -6114,26 +6367,52 @@ function getRoad(today) {
   const affordable = isRecent ? planned : Math.max(0, planned - gap);
   // What one more dollar a month is worth at the end tells how many are missing
   const oneDollar = endOf({ pots: [], planned: 1, employer: { offersMatch: false }, steps: plan.steps.map((step) => ({ ...step, employerAnnual: null })) });
+  const afterTaxOf = ({ real, taxedReal: taxed }) => toCents(real - retirementTax(taxed, income.province));
+  const cases = [["Low", -RETURN_RANGE], ["Middle", 0], ["High", RETURN_RANGE]].map(([name, change]) => {
+    const last = lastOf(goalPath({ ...plan, returnPct: plan.returnPct + change }));
+    return { name, returnPct: plan.returnPct + change, end: last.real, afterTax: afterTaxOf(last) };
+  });
   return {
+    cases,
+    pension: retirementIncome({
+      balance: end, taxed: taxedReal, cpp: goals.cppMonthly ?? MARKET.pensions.cpp.average,
+      canadaYears: goals.canadaYears ?? 40, oas: MARKET.pensions.oas
+    }),
     path, end, years, plan, isRecent, accounts, affordable: toCents(affordable),
     shortMonths: picture.deficits.length,
     affordableEnd: affordable < planned ? endOf({ pots: potsWith(affordable) }) : end,
-    afterTax: toCents(end - retirementTax(taxedReal, income.province)),
+    afterTax: afterTaxOf(lastOf(path)),
     monthly: toCents(planned + (isRecent ? 0 : atWork)),
     rate: assumptions.returnPct,
     changes: plan.steps.length > 0 || plan.raisePct !== 0,
     samePay: endOf({ raisePct: 0, steps: [] }),
-    low: endOf({ returnPct: assumptions.returnPct - RETURN_RANGE }),
-    high: endOf({ returnPct: assumptions.returnPct + RETURN_RANGE }),
+    low: cases[0].end,
+    high: cases[2].end,
     extra: Math.max(0, Math.ceil((goals.targetAmount - end) / oneDollar))
   };
+}
+
+function pensionSources() {
+  const line = makeElement("p", "Sources: ", "hint");
+  const { cpp, oas } = MARKET.pensions;
+  line.append(makeLink(cpp.name, cpp.source), ", ", makeLink(oas.name, oas.source), ".");
+  return line;
+}
+
+// Details that stay closed until someone wants them
+function foldAway(title, ...content) {
+  const part = makeElement("details", undefined, "fold");
+  part.append(makeElement("summary", title), ...content);
+  return part;
 }
 
 function showRoad() {
   const box = byId("goal-path");
   const road = getRoad(todayLocal());
   if (!road) {
-    box.replaceChildren(makeElement("p", "Save your profile and your goals to see if you are on the road to your goal.", "hint"));
+    box.replaceChildren(makeElement("p", goals && goals.retirementAge <= ageNow()
+      ? "You have reached your retirement age. Change your goals to see a new road."
+      : "Save your profile and your goals to see if you are on the road to your goal.", "hint"));
     return;
   }
   const { path, end, years, plan } = road;
@@ -6156,17 +6435,29 @@ function showRoad() {
     : isEnough && !isEnoughAfterTax
     ? `⚠ You reach ${dollars(target)} before tax, but about ${dollars(road.afterTax)} would be left after tax. If your target is money to spend, you need more.`
     : isEnough
-    ? `✅ With these assumptions, you reach your goal by age ${goals.currentAge + years}.`
+    ? `✅ With these assumptions, you reach your goal by age ${goals.retirementAge}.`
     : `⚠ You could be ${dollars(target - end)} short. Putting in about ${dollars(road.extra)} more a month in investments from now on would close the gap` +
       `${plan.risesWithPay && road.changes ? ", if it also rises with your pay" : ""}.`);
 
-  // Today, the years with new pay, ten years from now, and the last year
+  // The first and last year can be a part of a year
+  const lastMonth = MONTH_NAMES[(lastOf(path).months - 1) % 12];
+  const yearText = (item) => {
+    if (item.months === 12) return String(item.year);
+    return item === lastOf(path) ? `${item.year}, to ${lastMonth}` : `${item.year}, from ${MONTH_NAMES[12 - item.months]}`;
+  };
+
+  // The first year, the years with new pay, ten years from now, and the last year
   const shown = path.filter((item, index) => index === 0 || index === 10 || index === years - 1 || plan.steps.some((step) => step.year === item.year));
   const rows = shown.map((item) => ({ cells: [
-    String(item.year), String(goals.currentAge + item.year - plan.startYear),
+    yearText(item), String(item === lastOf(path) ? goals.retirementAge : ageNow(`${item.year}-12-31`)),
     amountCell(dollars(item.real)), // before the pay, so phones show it
     amountCell(item.pay === null ? "—" : dollars(item.pay)), amountCell(dollars(item.saved))
   ] }));
+  const caseRows = road.cases.map((item) => ({ cells: [
+    `${item.name}, ${item.returnPct}% a year`, amountCell(dollars(item.end)), amountCell(dollars(item.afterTax)), amountCell(`${Math.floor(item.end / target * 100 + 1e-9)}%`)
+  ] }));
+  const { pension } = road;
+  const cppNote = goals.cppMonthly === undefined || goals.cppMonthly === null ? "the average for new pensions, because you did not type yours" : "the amount you typed";
   const raise = `${plan.raisePct}% a year${plan.steps.length > 0 ? `, and your new pay or benefits in ${plan.steps.map((step) => step.year).join(", ")}` : ""}`;
   const cash = road.accounts.filter((item) => item.rate !== null);
   const unknown = road.accounts.filter((item) => item.kind === "unknown");
@@ -6178,14 +6469,27 @@ function showRoad() {
     ...(cash.length > 0 ? [`Cash and GICs keep their own rate: ${cash.map((item) => `${item.name} ${rateText(item)}`).join(", ")}. New money in the same type of account does too.`] : []),
     ...(unknown.length > 0 ? [`The app does not know what these hold, so it counts them as investments: ${unknown.map((item) => item.name).join(", ")}. Fill in the account details in Advice.`] : []),
     ...(road.afterTax < end ? [`Tax on RRSP, FHSA and workplace money is spread over ${RETIREMENT_YEARS} years of retirement, at ${INCOME_TAX.year} rates. An FHSA used for a first home is not taxed. Refunds you get now are not included.`] : []),
-    `Investments grow ${road.rate}% a year. With ${road.rate - RETURN_RANGE}% or ${road.rate + RETURN_RANGE}%, you would have ${dollars(road.low)} or ${dollars(road.high)}.`,
+    `Investments grow ${road.rate}% a year in the middle case.`,
+    `Your age goes up one year each ${longDate(goals.ageDate ?? todayLocal()).replace(/,? \d{4}$/, "")}, the day you typed it. Your raise comes every January.`,
     `Prices rise ${plan.inflationPct}% a year. Final amounts are in today's dollars.`,
     "Contribution room, tax on growth and time without work are not included."
   ].forEach((text) => assumptions.appendChild(makeElement("li", text)));
 
   box.replaceChildren(makeElement("h3", "The road to your goal"), grid, ...warning, answer,
-    makeTable(["Year", "Age", amountHeading("Balance after that year, in today's dollars"), amountHeading("Pay a year"), amountHeading("Put in that year")], rows),
-    makeElement("h4", "What this assumes"), assumptions,
+    makeWideTable("Road to your goal, by year", ["Year", "Age", amountHeading("Balance at the end, in today's dollars"), amountHeading("Pay a year"), amountHeading("Put in that year")], rows),
+    makeElement("h4", "If returns are lower or higher"),
+    road.low === road.high ? makeElement("p", "All of this money is in cash or GICs, so returns on investments do not change it.", "hint") : makeWideTable("Results if returns are lower or higher", ["Case", amountHeading("Balance, today's dollars"), amountHeading("After tax, about"), amountHeading("Of your target")], caseRows),
+    makeElement("h4", "Your monthly income after 65"),
+    makeTable(["From", amountHeading("A month, before tax")], [
+      { cells: [`Your savings, over ${RETIREMENT_YEARS} years`, amountCell(dollars(pension.savings))] },
+      { cells: ["CPP or QPP", amountCell(dollars(pension.cpp))] },
+      { cells: ["Old Age Security", amountCell(dollars(pension.oas))] },
+      { cells: ["Total", amountCell(dollars(pension.total))], className: "total" }
+    ]),
+    makeElement("p", `In today's dollars. CPP or QPP is ${cppNote}. OAS uses ${goals.canadaYears ?? 40} years in Canada${goals.canadaYears === undefined || goals.canadaYears === null ? " (assumed)" : ""}. ` +
+      `Both start at 65 here${goals.retirementAge < 65 ? ", so before that you live only on your savings" : ""}. Your target is still for savings only.`, "hint"),
+    pensionSources(),
+    foldAway("What this assumes", assumptions),
     makeButton("Change my future pay", () => goTo("profile", "p-examples")),
     makeElement("p", "An estimate, not a promise or financial advice. Pay and returns can be lower.", "hint"));
 }
@@ -6593,7 +6897,10 @@ const GOALS_FIELDS = {
   "currentAge": "number",
   "retirementAge": "number",
   "targetAmount": "number",
-  "inflationRate": "number"
+  "inflationRate": "number",
+  "ageDate": optional("date"),                  // older goals do not have these three
+  "cppMonthly": optional(numberFrom(0, 5000)),
+  "canadaYears": optional(numberFrom(0, 47))
 };
 
 // Check the value saved under one key. Returns a list of problems.
@@ -6635,7 +6942,7 @@ async function giveFile(name, data) {
 
 // The version of the saved data. Raise it whenever something is added to the saved data,
 // so that an older copy of the app cannot drop the new part (specs/004 and specs/005).
-const BACKUP_VERSION = 5;
+const BACKUP_VERSION = 6;
 const NEWER_DATA = "This data comes from a newer version of the app. Close and reopen the app, or reload the page, to get the new version.";
 
 function makeBackup(data) {
@@ -6657,16 +6964,126 @@ function newerDataError() {
   return error;
 }
 
+// Ask for a password in a small window. "check" gets it, and its answer is given back.
+// If "check" fails, its message is shown and the person can try again.
+//   isNew: the password is typed twice.  other: { text, value }, a second way to finish
+// Returns null when cancelled.
+function askPassword({ title, text, button, isNew = false, other = null, check }) {
+  return new Promise((resolve) => {
+    const dialog = byId("password-dialog");
+    const message = byId("password-problem");
+    let answer = null;
+    let isBusy = false;
+    byId("password-title").textContent = title;
+    byId("password-text").textContent = text;
+    byId("password-ok").textContent = button;
+    byId("password-form").reset();
+    message.textContent = "";
+    byId("password-again-label").hidden = !isNew;
+    byId("password-other").hidden = other === null;
+    byId("password-other").textContent = other ? other.text : "";
+    const finish = (value) => {
+      answer = value;
+      dialog.close();
+    };
+    byId("password-other").onclick = () => finish(other.value);
+    byId("password-cancel").onclick = () => dialog.close();
+    byId("password-form").onsubmit = async (event) => {
+      event.preventDefault();
+      if (isBusy) return;
+      const password = byId("password-first").value;
+      let problem = "";
+      if (!password) problem = "Type the password.";
+      else if (isNew && password.length < MIN_PASSWORD) problem = `Use at least ${MIN_PASSWORD} characters. A few words together are easy to remember.`;
+      else if (isNew && password !== byId("password-again").value) problem = "The two passwords are not the same.";
+      if (problem) {
+        message.textContent = problem;
+        return;
+      }
+      isBusy = true;
+      message.textContent = "One moment…";
+      try {
+        const value = await check(password);
+        if (dialog.open) finish(value);
+      } catch (error) {
+        message.textContent = `⚠ ${error.message}`;
+      }
+      isBusy = false;
+    };
+    dialog.addEventListener("close", () => {
+      byId("password-form").reset();
+      resolve(answer);
+    }, { once: true });
+    dialog.showModal();
+  });
+}
+
+// ----- Backup files with a password -----
+//
+// { app, backupVersion, isEncrypted: true, lock, sealed }. The file has its own random key,
+// saved only in encrypted form with the password, the same way as a user's key.
+
+async function sealBackup(backup, password) {
+  const keyBytes = randomBytes(32);
+  return {
+    app: backup.app, backupVersion: backup.backupVersion, isEncrypted: true,
+    lock: await lockKeyWith(password, keyBytes, "backup.password"),
+    sealed: await seal(await importKey(keyBytes), "backup", JSON.stringify(backup))
+  };
+}
+
+async function openBackup(file, password) {
+  let keyBytes;
+  try {
+    keyBytes = await unlockKeyWith(password, file.lock, "backup.password");
+  } catch (error) {
+    throw new Error("This password is not correct.");
+  }
+  try {
+    return await unseal(await importKey(keyBytes), "backup", file.sealed);
+  } catch (error) {
+    throw new Error("The password is correct, but the file is damaged.");
+  }
+}
+
+// The text of a backup file, opened if it has a password. Null when cancelled.
+async function readBackupFile(file) {
+  const text = await file.text();
+  let saved = null;
+  try {
+    saved = JSON.parse(text.replace(/^\uFEFF/, ""));
+  } catch (error) {
+    return text; // readBackup explains it
+  }
+  if (saved?.app !== "canadian-finance-wizard" || !saved.isEncrypted) return text;
+  if (Number(saved.backupVersion) > BACKUP_VERSION) throw newerDataError();
+  return askPassword({
+    title: "Open this backup", text: "Type the password you chose when you made this file.", button: "Open",
+    check: (password) => openBackup(saved, password)
+  });
+}
+
 byId("backup-save").addEventListener("click", async () => {
   const data = collectData();
   if (Object.keys(data).length === 0) {
     byId("backup-message").textContent = "There is nothing to back up yet.";
     return;
   }
-  const isGiven = await giveFile(`finance-wizard-backup-${todayLocal()}.json`,
-    makeBackup(data));
+  const backup = makeBackup(data);
+  const file = !window.crypto?.subtle ? backup : await askPassword({
+    title: "Protect this backup", isNew: true, button: "Back up with a password",
+    text: "Choose a password for the file. You need it to restore the backup, and nobody can recover it for you.",
+    other: { text: "No password", value: backup },
+    check: (password) => sealBackup(backup, password)
+  });
+  if (file === null) {
+    byId("backup-message").textContent = "Backup cancelled.";
+    return;
+  }
+  const isGiven = await giveFile(`finance-wizard-backup-${todayLocal()}.json`, file);
   byId("backup-message").textContent = isGiven
-    ? "Backup created for this user. It contains your financial data, so keep it private." +
+    ? (file.isEncrypted ? "Backup created for this user, protected with your password."
+      : "Backup created for this user, without a password. Anyone with the file can read it, so keep it private.") +
       (damagedKeys.size > 0 ? " ⚠ It does not include the damaged part." : "")
     : "Backup cancelled.";
 });
@@ -6693,9 +7110,15 @@ byId("backup-file").addEventListener("change", async () => {
   if (!file) return;
   let result;
   try {
-    result = readBackup(await file.text());
+    const text = await readBackupFile(file);
+    if (text === null) {
+      message.textContent = "Restore cancelled. Nothing was changed.";
+      input.value = "";
+      return;
+    }
+    result = readBackup(text);
   } catch (error) {
-    result = { problems: ["This file could not be read."] };
+    result = { problems: [error.code === "NEWER_DATA" ? error.message : "This file could not be read."] };
   }
   input.value = ""; // so the same file can be chosen again
   if (result.problems.length === 0 && Object.keys(result.data).length === 0) result.problems.push("This backup is empty.");
@@ -6779,7 +7202,7 @@ async function useOnlineCopy() {
   try {
     const online = await cloudLoad(session);
     if (online.text === null) throw new Error("There is no online copy.");
-    useAccountData(online.text, online.version);
+    useAccountData(await openOnline(online.text), online.version);
   } catch (error) {
     message.textContent = `⚠ ${error.message}`;
   }
@@ -6810,6 +7233,7 @@ const hasAccounts = Boolean(FIREBASE.apiKey && FIREBASE.projectId) && /^https?:$
 // { uid, email, refreshToken, version, hasChanges, needsSignIn }, or null.
 //   version    - the account's version that this browser last had
 //   hasChanges - this browser has something the account does not have yet
+//   onlineKey, onlineLock, lockSeen - see "Encrypted online copy"
 let account = null;
 let session = null;    // also has the short-lived key, which is never saved
 let sendTimer = null;
@@ -6857,17 +7281,105 @@ function replaceSavedData(data) {
   showDamaged();
 }
 
-// Use the data that came from the account
-function useAccountData(text, version) {
+// ----- Encrypted online copy -----
+//
+// Only encrypted text is sent (specs/005): { app, backupVersion, isOnline: true, lock, sealed }.
+// "sealed" is a backup, encrypted with the online key. "lock" lets another device get that key with
+// the app password, or the recovery code, of the device that made the lock:
+//   { place, password, recovery, keyBox }: a copy of that device's saved lock, and the online key
+//   encrypted with that device's own key. Firebase and its owner never get a password, code or key.
+
+const ONLINE_LIMIT = 899000; // firestore.rules accepts a little more
+
+// This device's saved lock, and the online key inside it
+async function makeOnlineLock(onlineKey) {
+  const { state, lock } = readLock(activeUser.id);
+  if (state !== "locked") throw new Error("Nothing was sent online, because this user's key is damaged.");
+  return { place: userKey(activeUser.id, LOCK_KEY), password: lock.password, recovery: lock.recovery, keyBox: await seal(vaultKey, "online-key", onlineKey) };
+}
+
+async function sealOnline(text) {
+  if (!account.onlineKey) account.onlineKey = toBase64(randomBytes(32));
+  if (!account.onlineLock) {
+    account.onlineLock = await makeOnlineLock(account.onlineKey);
+    account.lockSeen = account.onlineLock.password.sealed;
+  }
+  const sealed = await seal(await importKey(fromBase64(account.onlineKey)), "online", text);
+  const result = JSON.stringify({ app: "canadian-finance-wizard", backupVersion: BACKUP_VERSION, isOnline: true, lock: account.onlineLock, sealed });
+  if (result.length > ONLINE_LIMIT) throw new Error("There is too much data to save online. It is safe on this device: make a backup in Tools.");
+  return result;
+}
+
+// A new password or recovery code on this device also opens the online copy from now on
+async function renewOnlineLock() {
+  const current = readLock(activeUser.id).lock?.password.sealed;
+  if (!account?.onlineLock || !current || account.lockSeen === current) return;
+  if (account.lockSeen) {
+    account.onlineLock = await makeOnlineLock(account.onlineKey);
+    account.hasChanges = true;
+    sendSoon();
+  }
+  account.lockSeen = current;
+  saveAccount();
+}
+
+// Get the online key with a password or a recovery code
+async function openOnlineLock(lock, typed) {
+  for (const [name, text] of [["password", typed], ["recovery", cleanCode(typed)]]) {
+    try {
+      const keyBytes = await unlockKeyWith(text, lock[name], `${lock.place}.${name}`);
+      return await unseal(await importKey(keyBytes), "online-key", lock.keyBox);
+    } catch (error) {
+      // Not this one
+    }
+  }
+  throw new Error("This password or code is not correct.");
+}
+
+// Open what came from the account. Returns { text, key, lock }. Copies from before 2026-12-31 are not encrypted.
+async function openOnline(text) {
+  let saved = null;
+  try {
+    saved = JSON.parse(text);
+  } catch (error) {
+    // readBackup explains it
+  }
+  if (!saved?.isOnline) return { text };
+  const openWith = async (key) => ({ text: await unseal(await importKey(fromBase64(key)), "online", saved.sealed), key, lock: saved.lock });
+  if (account?.onlineKey) {
+    const opened = await openWith(account.onlineKey).catch(() => null);
+    if (opened) return opened;
+  }
+  const opened = await askPassword({
+    title: "Open your online copy", button: "Open",
+    text: "Your online copy is encrypted. Type the app password you use on the device that saved it, or its recovery code. This is not your email sign-in password.",
+    check: async (typed) => {
+      const key = await openOnlineLock(saved.lock, typed);
+      return openWith(key).catch(() => { throw new Error("The password is correct, but the online copy is damaged."); });
+    }
+  });
+  if (opened === null) throw new Error("The online copy was not opened. Click Update to try again.");
+  return opened;
+}
+
+// Use the data that came from the account, after openOnline()
+function useAccountData({ text, key, lock }, version) {
   const { data, problems } = text === null ? { data: {}, problems: [] } : readBackup(text);
   if (problems.length > 0) throw new Error(`The data in your account has a problem. ${problems[0]}`);
   replaceSavedData(data);
   account.version = version;
   account.dataVersion = BACKUP_VERSION;
-  account.hasChanges = false;
+  account.hasChanges = text !== null && !key; // replace a copy that is not encrypted yet
+  if (key) {
+    account.lockSeen = readLock(activeUser.id).lock?.password.sealed;
+    account.onlineKey = key;
+    account.onlineLock = lock;
+  }
   saveAccount();
+  if (account.hasChanges) sendSoon();
   insights = null;
   reloadSavedData();
+  dateTheAge();
   fillGoalsForm();
   fillProfileForm();
   stopEditingDebt();
@@ -6905,7 +7417,7 @@ async function sendChanges() {
   showAccount();
   const text = accountText();
   try {
-    account.version = await cloudSave(session, text, account.version);
+    account.version = await cloudSave(session, await sealOnline(text), account.version);
     account.dataVersion = BACKUP_VERSION;
     account.hasChanges = accountText() !== text; // something may have changed while sending
     isSending = false;
@@ -6935,19 +7447,22 @@ async function getChanges() {
       throw newerDataError();
     }
     if (online.version === account.version) {
+      if (online.text !== null && !account.onlineKey) account.hasChanges = true; // encrypt an older copy
       saveAccount();
       if (account.hasChanges) await sendChanges();
       return;
     }
-    if (!account.hasChanges || online.text === accountText()) {
-      useAccountData(online.text, online.version);
+    const opened = await openOnline(online.text);
+    if (!account.hasChanges || opened.text === accountText()) {
+      useAccountData(opened, online.version);
       return;
     }
     const choice = await askChoice("Your account changed on another device",
       "This device also has changes that are not in your account. Which copy do you want to keep? The other one will be replaced.",
       [["account", "Use my account's copy"], ["device", "Keep this device's copy"], ["later", "Decide later"]]);
-    if (choice === "account") useAccountData(online.text, online.version);
+    if (choice === "account") useAccountData(opened, online.version);
     if (choice === "device") {
+      if (opened.key) Object.assign(account, { onlineKey: opened.key, onlineLock: opened.lock });
       account.version = online.version;
       await sendChanges();
     }
@@ -7029,7 +7544,7 @@ async function signIn(email, password) {
     await sendChanges();
   } else {
     try {
-      useAccountData(online.text, online.version);
+      useAccountData(await openOnline(online.text), online.version);
     } catch (error) {
       session = null;
       account = null;
@@ -7040,7 +7555,7 @@ async function signIn(email, password) {
 }
 
 async function signOut() {
-  const choice = await askChoice("Sign out", "Your data stays in your online account. What should happen to the copy on this device?",
+  const choice = await askChoice("Sign out", "Your data stays in your online account, encrypted. To open it again, you need your app password or recovery code. What should happen to the copy on this device?",
     [["remove", "Remove it from this device"], ["keep", "Keep it on this device"], ["cancel", "Cancel"]]);
   if (choice === "cancel") return;
   if (account.hasChanges) await sendChanges();
@@ -7151,6 +7666,7 @@ async function startAccounts() {
   if (!account) return;
   session = { uid: account.uid, email: account.email, refreshToken: account.refreshToken };
   await getChanges().catch(() => {}); // the message is already on screen
+  await renewOnlineLock().catch(() => {}); // tried again the next time
 }
 
 // ---------- Creating and switching users ----------
@@ -7348,8 +7864,36 @@ function showRecoveryCode(code) {
 function leaveLock() {
   byId("lock-code").textContent = "";
   document.body.classList.remove("locked");
+  lastActivity = Date.now();
   if (!isStarted) startApp();
+  else if (account) renewOnlineLock().catch(() => {}); // the password was changed
 }
+
+// ----- Lock by itself -----
+
+const LOCK_AFTER = 10 * 60 * 1000; // without a click, key, touch or scroll
+const LOCKED_NOTE = "cfw_locked_by_itself"; // only until this tab closes
+let lastActivity = Date.now();
+
+["pointerdown", "keydown", "wheel", "scroll", "touchstart"].forEach((name) =>
+  window.addEventListener(name, () => {
+    lockIfIdle(); // a computer that slept has not run the timer yet
+    lastActivity = Date.now();
+  }, { passive: true, capture: true }));
+
+function lockIfIdle() {
+  if (!vaultKey || !isStarted || Date.now() - lastActivity < LOCK_AFTER) return;
+  lastActivity = Date.now(); // once is enough
+  document.body.classList.add("locked"); // hide everything at once
+  try {
+    sessionStorage.setItem(LOCKED_NOTE, "yes");
+  } catch (error) {
+    // The note is not important
+  }
+  restart();
+}
+setInterval(lockIfIdle, 15000);
+document.addEventListener("visibilitychange", lockIfIdle);
 
 // Check what was typed and do it. Returns the new recovery code, or null when just opening.
 async function useLock(first, password) {
@@ -7432,6 +7976,7 @@ function showView() {
   const asked = location.hash.replace("#/", "");
   const view = VIEWS.includes(asked) ? asked : "overview";
   if (view === currentView) return;
+  const isFirst = currentView === null; // the page just opened: leave the focus alone
   currentView = view;
   VIEWS.forEach((name) => { byId(`view-${name}`).hidden = name !== view; });
   document.querySelectorAll("#menu a").forEach((link) => {
@@ -7439,6 +7984,12 @@ function showView() {
     else link.removeAttribute("aria-current");
   });
   window.scrollTo(0, 0);
+  const heading = [...byId(`view-${view}`).querySelectorAll("h2")].find((item) => !item.closest("[hidden]"));
+  document.title = `${document.querySelector("#menu [aria-current]").textContent} | Canadian Finance Wizard`;
+  if (isFirst || !heading) return;
+  // Tell screen readers and the keyboard where the new page starts
+  heading.tabIndex = -1;
+  heading.focus({ preventScroll: true });
 }
 
 // Open a view and, if asked, go to one part of it
@@ -7447,7 +7998,10 @@ function goTo(view, partId) {
   showView();
   if (!partId) return;
   const part = byId(partId);
-  if (part instanceof HTMLDetailsElement) part.open = true;
+  const form = part.closest(".on-demand");
+  if (form) form.hidden = false;
+  for (let box = part.closest("details"); box; box = box.parentElement.closest("details")) box.open = true;
+  if (partId === "profile-form" && !profile) part.querySelector("details").open = true;
   part.scrollIntoView();
   const field = part.querySelector("input, select, textarea");
   if (field) field.focus({ preventScroll: true });
@@ -7541,7 +8095,7 @@ function showLastUpdate() {
   const time = load(LAST_UPDATE_KEY, null);
   byId("update-time").textContent = Number.isFinite(time)
     ? `Last updated: ${new Date(time).toLocaleString("en-CA", { dateStyle: "medium", timeStyle: "short" })}`
-    : "Not updated yet";
+    : ""; // nothing to say before the first update
 }
 
 function showUpdating(isBusy) {
@@ -7598,6 +8152,12 @@ byId("update-button").addEventListener("click", updateEverything);
 
 // Only on the website: work offline, and ask the browser not to clear the saved data
 if (/^https?:$/.test(location.protocol)) {
+  // Only the app's own script files may run. By double-click, some browsers do not count
+  // local files as the app's own, so there this rule is left out.
+  const rule = makeElement("meta");
+  rule.httpEquiv = "Content-Security-Policy";
+  rule.content = "script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'";
+  document.head.appendChild(rule);
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {}); // the app also works without it
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 }
@@ -7611,11 +8171,24 @@ byId("flame-hint").textContent =
 
 // Fill the goals form with what was saved last time
 function fillGoalsForm() {
-  byId("current-age").value = goals ? goals.currentAge : "";
+  byId("current-age").value = goals ? ageNow() : "";
   byId("retirement-age").value = goals ? goals.retirementAge : "";
   byId("target-amount").value = goals ? goals.targetAmount : load("cfw_start_v1", null)?.targetAmount ?? "";
-  byId("inflation-rate").value = goals ? goals.inflationRate : "";
+  const cpi = MARKET.benchmarks.inflation;
+  byId("inflation-rate").value = goals ? goals.inflationRate : cpi.ratePct; // a suggestion until goals are saved
+  byId("cpi-hint").replaceChildren(`Latest CPI from Statistics Canada: ${cpi.ratePct}% (${cpi.period}). `);
+  if (goals && goals.inflationRate !== cpi.ratePct) {
+    byId("cpi-hint").append(makeButton(`Use ${cpi.ratePct}%`, () => {
+      byId("inflation-rate").value = cpi.ratePct;
+      byId("cpi-hint").textContent = "Click Save goals to use it.";
+    }));
+  }
+  byId("cpp-monthly").value = goals?.cppMonthly ?? "";
+  byId("canada-years").value = goals?.canadaYears ?? "";
   fillTargetForm();
+  byId("part-goals").textContent = goals ? "✓ Complete" : "To fill in";
+  byId("part-goals").classList.toggle("to-do", !goals);
+  byId("goal-part").open = !goals;
 }
 
 // Read the open user's data. Damaged parts count as empty, so the rest still opens.
@@ -7637,6 +8210,7 @@ function loadEverything() {
 function startApp() {
   isStarted = true;
   loadEverything();
+  dateTheAge();
   showLastUpdate();
   fillGoalsForm();
   fillProfileForm();
@@ -7656,4 +8230,12 @@ else if (!window.crypto?.subtle) {
   byId("lock-form").hidden = true;
   byId("lock-text").textContent = "This browser cannot encrypt data here, so the app will not open this user. " +
     "Nothing was changed. Use a current version of Chrome, Edge, Firefox or Safari, and a web address that starts with https.";
-} else showLock(readLock(activeUser.id).state === "none" ? "create" : "open");
+} else {
+  showLock(readLock(activeUser.id).state === "none" ? "create" : "open");
+  try {
+    if (sessionStorage.getItem(LOCKED_NOTE)) byId("lock-message").textContent = "Locked after 10 minutes without activity. Everything you saved is safe.";
+    sessionStorage.removeItem(LOCKED_NOTE);
+  } catch (error) {
+    // The note is not important
+  }
+}

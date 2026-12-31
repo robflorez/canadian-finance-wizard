@@ -114,7 +114,8 @@
           Used for your cash flow and advice. It is saved in this browser, and in your own account if you are signed in.
         </p>
         <form id="profile-form" novalidate>
-          <h3>Income and living costs</h3>
+          <details class="form-part">
+            <summary><h3>Income and living costs</h3> <span id="part-income" class="part-state"></span></summary>
           <div class="sim-fields">
             <label>Province or territory
               <select id="p-province"></select>
@@ -151,7 +152,10 @@
             </label>
           </div>
 
-          <h3>Employer match</h3>
+          </details>
+
+          <details class="form-part">
+            <summary><h3>Employer match</h3> <span id="part-match" class="part-state"></span></summary>
           <label class="check"><input type="checkbox" id="p-match">My employer matches RRSP, DPSP or pension contributions</label>
           <div id="match-fields" class="sim-fields" hidden>
             <label>For each $100 you put in, your employer adds ($)
@@ -179,7 +183,10 @@
             <label class="check"><input type="checkbox" id="p-deducted" checked>The take-home pay I typed already has this taken off</label>
           </div>
 
-          <h3 id="p-room">Contribution room (total left today)</h3>
+          </details>
+
+          <details class="form-part" id="p-room">
+            <summary><h3>Contribution room (total left today)</h3> <span id="part-room" class="part-state"></span></summary>
           <p class="hint">
             The total you are still allowed to put in. It is a limit, not a monthly or yearly plan. Find it in
             <a href="https://www.canada.ca/en/revenue-agency/services/e-services/cra-login-services.html" target="_blank" rel="noopener">CRA My Account</a>.
@@ -203,7 +210,10 @@
           </div>
           <div class="hint" id="room-now"></div>
 
-          <h3>What you plan to put in every month</h3>
+          </details>
+
+          <details class="form-part">
+            <summary><h3>What you plan to put in every month</h3> <span id="part-monthly" class="part-state"></span></summary>
           <p class="hint" id="pace-hint"></p>
           <div class="sim-fields">
             <label>FHSA ($ a month)<input type="number" id="p-plan-fhsa" value="0" min="0" step="any"><small id="p-plan-fhsa-hint"></small></label>
@@ -214,8 +224,11 @@
 
           <p id="p-plan-total" role="status"></p>
 
+          </details>
+
           <!-- More pay and benefits later on (specs/014) -->
-          <h3>Your pay in the future (optional)</h3>
+          <details class="form-part">
+            <summary><h3>Your pay in the future</h3> <span id="part-future" class="part-state"></span></summary>
           <p class="hint">You may earn more in 3, 5 or 10 years than today. Type the pay you expect, in the dollars of that year. It is used for your retirement goal, not for your 3-year cash flow.</p>
           <div class="macro-buttons" id="p-examples"></div>
           <p class="hint">These buttons fill in examples. They are not forecasts for your job. Change any number.</p>
@@ -263,7 +276,10 @@
           <label class="check"><input type="checkbox" id="p-rises" checked>When my pay goes up, I will put in more at the same rate</label>
           <p class="hint" id="p-rises-hint"></p>
 
-          <h3>Your plan</h3>
+          </details>
+
+          <details class="form-part">
+            <summary><h3>Your goal and comfort with risk</h3> <span id="part-goal" class="part-state"></span></summary>
           <div class="sim-fields">
             <label>Main goal
               <select id="p-goal">
@@ -295,7 +311,10 @@
             </label>
           </div>
 
-          <h3>Assumptions</h3>
+          </details>
+
+          <details class="form-part">
+            <summary><h3>Assumptions</h3> <span id="part-assumptions" class="part-state"></span></summary>
           <div class="sim-fields">
             <label>Growth of your investments (% a year, after fees)
               <input type="number" id="p-return" value="5" step="any">
@@ -306,15 +325,20 @@
               <small>Debts at this rate or more are paid first in your advice.</small>
             </label>
           </div>
-          <button type="submit">Save profile</button>
+          </details>
+          <div class="save-line">
+            <button type="submit">Save profile</button>
+            <span id="profile-unsaved" class="unsaved" role="status"></span>
+          </div>
           <div class="message" id="profile-message" role="status"></div>
         </form>
         <div id="profile-summary"></div>
 
         <h2 id="debts" class="sub">Debts</h2>
         <div id="debt-list"></div>
+        <details class="form-part" id="debt-part">
+        <summary><h3 id="debt-title">Add a debt</h3></summary>
         <form id="debt-form">
-          <h4 id="debt-title">Add a debt</h4>
           <div class="sim-fields">
             <label>Label
               <input type="text" id="debt-label" maxlength="40" list="debt-names" required>
@@ -342,13 +366,16 @@
             <button type="submit" id="debt-submit">Add debt</button>
             <button type="button" id="debt-cancel" class="secondary" hidden>Cancel</button>
           </div>
-          <p class="message" id="debt-message" role="status"></p>
         </form>
+        </details>
+        <p class="message" id="debt-message" role="status"></p>
       </section>
 
       <!-- Retirement profile and goals -->
       <section class="card full">
         <h2>Retirement goals</h2>
+        <details class="form-part" id="goal-part">
+        <summary><h3>Your age, target and pensions</h3> <span id="part-goals" class="part-state"></span></summary>
         <form id="goal-form">
           <div class="sim-fields">
           <label>Current age
@@ -362,12 +389,21 @@
           </label>
           <label>Inflation, how fast prices rise (% a year)
             <input type="number" id="inflation-rate" min="-10" max="50" step="0.01" required>
-            <small>Enter the latest CPI rate from Statistics Canada or the Bank of Canada.</small>
+            <small id="cpi-hint"></small>
+          </label>
+          <label>CPP or QPP you expect at 65 ($ a month, optional)
+            <input type="number" id="cpp-monthly" min="0" max="5000" step="0.01">
+            <small>Your own estimate is in <a href="https://www.canada.ca/en/employment-social-development/services/my-account.html" target="_blank" rel="noopener">My Service Canada Account</a>. Empty means the average.</small>
+          </label>
+          <label>Years you will have lived in Canada, from 18 to 65 (optional)
+            <input type="number" id="canada-years" min="0" max="47" step="1">
+            <small>For Old Age Security: 40 years give the full amount. Fewer than 10 give none.</small>
           </label>
           </div>
           <button type="submit">Save goals</button>
-          <p class="message" id="goal-message" role="status"></p>
         </form>
+        </details>
+        <p class="message" id="goal-message" role="status"></p>
         <div id="goal-path"></div>
       </section>
 
@@ -424,9 +460,19 @@
 
     <!-- ACCOUNTS: Contributions, balances and how they are doing -->
     <div class="view" id="view-accounts" hidden>
+      <!-- The two forms below stay hidden until their button is used -->
+      <section class="card wide first">
+        <h2>Your accounts</h2>
+        <div class="macro-buttons">
+          <button type="button" id="entry-open">Add a contribution</button>
+          <button type="button" id="import-open" class="secondary">Import a statement</button>
+        </div>
+      </section>
+
       <!-- New contribution -->
-      <section class="card full">
-        <h2 id="entry-title">Add a contribution</h2>
+      <section class="card full on-demand" hidden>
+        <details class="macro" id="entry-part">
+        <summary><h2 id="entry-title">Add a contribution</h2></summary>
         <form id="entry-form">
           <div class="sim-fields">
           <label>Date
@@ -461,10 +507,11 @@
           </div>
           <p class="message" id="entry-message" role="status"></p>
         </form>
+        </details>
       </section>
 
       <!-- Import a statement or screenshot -->
-      <section class="card">
+      <section class="card on-demand" hidden>
         <details class="macro" id="import">
         <summary><h2>Import a statement or screenshot</h2></summary>
         <p class="hint">Your files and pictures are read on this device and are never sent anywhere. You check everything before it is saved.</p>
@@ -502,11 +549,18 @@
         </details>
       </section>
 
-      <!-- History, newest first -->
-      <section class="card wide">
-        <h2>History</h2>
-        <p class="hint" id="flame-hint"></p>
-        <div id="history"></div>
+      <!-- Performance compared with inflation -->
+      <section class="card wide" id="performance-card">
+        <h2>Performance vs. inflation</h2>
+        <p class="hint">Growth counts how long each deposit was in the account, so a recent deposit does not hide it.</p>
+        <div id="performance"></div>
+      </section>
+
+      <!-- What each account holds. Used by the plan in Advice. -->
+      <section class="card wide" id="details-card">
+        <h2>Account details</h2>
+        <p class="hint">The bank, rate and fee of each account make your plan in Advice more exact.</p>
+        <div id="account-details"></div>
       </section>
 
       <!-- Balance of each product, month by month -->
@@ -525,18 +579,11 @@
         <p class="hint" id="heatmap-empty">No balances yet. Add a contribution or import a statement above to start your heatmap.</p>
       </section>
 
-      <!-- What each account holds. Used by the plan in Advice. -->
-      <section class="card wide" id="details-card">
-        <h2>Account details</h2>
-        <p class="hint">The bank, rate and fee of each account make your plan in Advice more exact.</p>
-        <div id="account-details"></div>
-      </section>
-
-      <!-- Performance compared with inflation -->
-      <section class="card wide" id="performance-card">
-        <h2>Performance vs. inflation</h2>
-        <p class="hint">Growth counts how long each deposit was in the account, so a recent deposit does not hide it.</p>
-        <div id="performance"></div>
+      <!-- History, newest first -->
+      <section class="card wide">
+        <h2>History</h2>
+        <p class="hint" id="flame-hint"></p>
+        <div id="history"></div>
       </section>
 
       <!-- Best periods -->
@@ -569,16 +616,16 @@
       </section>
 
       <section class="card wide">
-        <details class="macro" id="missing-card" open>
-          <summary><h2 id="missing-title">Missing information</h2></summary>
-          <div id="plan-missing"></div>
+        <details class="macro" id="steps-card" open>
+          <summary><h2>Your steps, in order</h2></summary>
+          <div id="plan-steps"></div>
         </details>
       </section>
 
       <section class="card wide">
-        <details class="macro" id="steps-card" open>
-          <summary><h2>Your steps, in order</h2></summary>
-          <div id="plan-steps"></div>
+        <details class="macro" id="missing-card">
+          <summary><h2 id="missing-title">Missing information</h2></summary>
+          <div id="plan-missing"></div>
         </details>
       </section>
 
@@ -762,7 +809,7 @@
           </p>
           <div class="table-wrapper">
             <table class="guide-table">
-              <thead><tr><th>Type</th><th>Risk</th><th>Usual cost</th><th>Usual time to hold</th><th>Good to know</th></tr></thead>
+              <thead><tr><th scope="col">Type</th><th scope="col">Risk</th><th scope="col">Usual cost</th><th scope="col">Usual time to hold</th><th scope="col">Good to know</th></tr></thead>
               <tbody>
                 <tr><td data-label="Type">Savings account</td><td data-label="Risk">Very low</td><td data-label="Usual cost">Usually none</td><td data-label="Usual time to hold">Any time</td><td data-label="Good to know">Emergency fund and money you need soon. Interest can be lower than inflation.</td></tr>
                 <tr><td data-label="Type">GIC</td><td data-label="Risk">Very low</td><td data-label="Usual cost">Usually none</td><td data-label="Usual time to hold">Until it matures, often 1 to 5 years</td><td data-label="Good to know">A known return on a known date. Many cannot be cashed early.</td></tr>
@@ -823,7 +870,7 @@
   <!-- Optional: keep the active user's data in an online account -->
   <dialog id="sign-in" aria-labelledby="sign-in-title">
     <h2 id="sign-in-title">Save online</h2>
-    <p class="hint">Optional. Sign in to keep this user's data in an online account and use it on other devices. For now, only emails added by the owner of the app can save online.</p>
+    <p class="hint">Optional. Sign in to keep an encrypted copy of this user's data online and use it on other devices. Only your app password or recovery code opens that copy. For now, only emails added by the owner of the app can save online.</p>
     <form id="sign-in-form">
       <label>Email
         <input type="email" id="sign-in-email" autocomplete="username" required>
@@ -973,6 +1020,26 @@
         <button type="submit">Import</button>
         <button type="button" id="ledger-validate" class="secondary">Validate JSON</button>
         <button type="button" id="ledger-cancel" class="secondary">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- A password for a backup or an online copy -->
+  <dialog id="password-dialog" aria-labelledby="password-title">
+    <h2 id="password-title"></h2>
+    <p id="password-text"></p>
+    <form id="password-form" novalidate>
+      <label>Password
+        <input type="password" id="password-first" autocomplete="off">
+      </label>
+      <label id="password-again-label">The same password again
+        <input type="password" id="password-again" autocomplete="off">
+      </label>
+      <p class="message" id="password-problem" role="status"></p>
+      <div class="macro-buttons">
+        <button type="submit" id="password-ok"></button>
+        <button type="button" id="password-other" class="secondary"></button>
+        <button type="button" id="password-cancel" class="secondary">Cancel</button>
       </div>
     </form>
   </dialog>

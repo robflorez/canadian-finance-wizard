@@ -430,8 +430,6 @@ td {
 }
 
 /* Amounts and percentages line up on the right */
-#performance th:nth-child(n + 2):nth-child(-n + 6),
-#performance td:nth-child(n + 2):nth-child(-n + 6),
 #history th:nth-child(3),
 #history td:nth-child(3),
 #history th:nth-child(4),
@@ -546,7 +544,61 @@ tr.total td {
   grid-template-columns: repeat(36, 1fr);
   gap: 2px;
   height: 160px;
-  margin-top: 8px;
+  position: relative;
+  cursor: pointer;
+}
+
+/* The scale in dollars on the left, and the rest beside it */
+.flow-box {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 8px;
+  margin-top: 16px;
+}
+
+.flow-scale {
+  position: relative;
+  width: 60px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.flow-scale span {
+  position: absolute;
+  right: 0;
+  transform: translateY(-50%);
+}
+
+.flow-zero {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-top: 1px solid var(--field-border);
+}
+
+.flow-years,
+.flow-box input,
+.flow-month {
+  grid-column: 2;
+}
+
+.flow-box input {
+  min-height: 44px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent);
+  background: none;
+  border: none;
+}
+
+.flow-month {
+  margin: 0;
+  font-weight: 600;
+}
+
+.flow-chart .chosen {
+  background: var(--border);
 }
 
 .flow-chart div {
@@ -604,6 +656,16 @@ tr.short td {
 .macro-grid.four {
   grid-template-columns: repeat(4, 1fr);
   gap: 16px;
+}
+
+.macro-grid.six {
+  gap: 16px;
+  margin-top: 16px;
+}
+
+/* Several short lines in one card, such as the room of each account */
+.macro-card .big.line {
+  font-size: 1.1rem;
 }
 
 #overview .macro-card h3 {
@@ -714,16 +776,43 @@ tr.short td {
 }
 
 .plan-steps .plan-step h4:first-child {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: center;
   font-size: 1.1rem;
   color: var(--accent-dark);
 }
 
 .plan-step h4::before {
+  margin-right: 8px;
   content: counter(step) ".";
+}
+
+.plan-step h4 .tag {
+  margin-left: 8px;
+}
+
+.plan-step > details > summary {
+  position: relative;
+  padding: 0 32px 0 0;
+  font-weight: 400;
+  color: var(--text);
+  list-style: none;
+}
+
+.plan-step > details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.plan-step > details > summary::after {
+  position: absolute;
+  top: 0;
+  right: 4px;
+  font-size: 1.25rem;
+  line-height: 1.2;
+  color: var(--accent);
+  content: "+";
+}
+
+.plan-step > details[open] > summary::after {
+  content: "−";
 }
 
 .plan-step dl {
@@ -740,10 +829,6 @@ tr.short td {
 
 .plan-step dd {
   margin: 0;
-}
-
-.plan-step dd:last-child {
-  font-weight: 600;
 }
 
 .plan-step summary,
@@ -985,6 +1070,87 @@ dialog::backdrop {
   width: 20px;
   min-height: 20px;
   margin: 0;
+}
+
+/* Parts of a form that open one at a time */
+.form-part {
+  border-top: 1px solid var(--border);
+}
+
+.form-part > summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  cursor: pointer;
+}
+
+.form-part > summary::-webkit-details-marker {
+  display: none;
+}
+
+#view-profile .form-part > summary h3 {
+  margin: 0;
+  padding-left: 1.2em;
+  text-indent: -1.2em;
+}
+
+.form-part > summary h3::before {
+  content: "+";
+  display: inline-block;
+  width: 1.2em;
+  text-indent: 0;
+}
+
+.form-part[open] > summary h3::before {
+  content: "−";
+}
+
+.form-part[open] {
+  padding-bottom: 16px;
+}
+
+.part-state {
+  flex-shrink: 0;
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+
+.part-state.to-do {
+  color: var(--bad);
+}
+
+.save-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  align-items: center;
+  margin-top: 16px;
+}
+
+.unsaved {
+  font-weight: 600;
+  color: var(--bad);
+}
+
+/* Only phones need to be told to swipe */
+.swipe-hint {
+  display: none;
+}
+
+/* A page title gets the focus when the page changes, but it is not a control */
+h2[tabindex="-1"]:focus {
+  outline: none;
+}
+
+.fold {
+  margin: 16px 0;
+}
+
+.fold summary {
+  cursor: pointer;
+  font-weight: 600;
 }
 
 /* Something saved cannot be read */
@@ -1346,6 +1512,24 @@ dialog.wide-dialog {
     font-size: 1.6rem;
   }
 
+  /* Slimmer once a user is open, so the numbers start higher */
+  body:not(.locked) header {
+    padding-top: 8px;
+    padding-bottom: 8px;
+  }
+
+  body:not(.locked) h1 {
+    font-size: 1.2rem;
+  }
+
+  body:not(.locked) header p {
+    display: none;
+  }
+
+  main {
+    padding-top: 12px;
+  }
+
   .peaks,
   .macro-grid,
   .macro-grid.two,
@@ -1396,13 +1580,19 @@ dialog.wide-dialog {
     grid-template-columns: 100px 1fr 80px;
   }
 
-  .macro-grid.four {
+  .macro-grid.four,
+  .macro-grid.six {
     grid-template-columns: 1fr 1fr;
     gap: 8px;
   }
 
-  .macro-grid.four .big {
+  .macro-grid.four .big,
+  .macro-grid.six .big {
     font-size: 1.2rem;
+  }
+
+  .macro-grid.six .big.line {
+    font-size: 1rem;
   }
 
   .controls {
@@ -1464,6 +1654,8 @@ dialog.wide-dialog {
   }
 
   #menu a {
+    min-height: 44px;
+    padding-top: 13px;
     font-size: 0.8rem;
   }
 
@@ -1552,27 +1744,90 @@ dialog.wide-dialog {
     margin-top: 8px;
   }
 
-  /* Edit and Delete stay in view while the debt table scrolls sideways */
-  #debt-list td:last-child {
-    position: sticky;
-    right: 0;
-    background: var(--background);
+  /* Each row becomes a block: its name, then each column name with its value */
+  .card-table,
+  .card-table tbody,
+  .card-table tr {
+    display: block;
   }
 
-  #debt-list .row-buttons {
-    flex-direction: column;
+  .card-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
   }
 
-  /* Tighter, so the main columns and the buttons fit side by side */
-  #debt-list th,
-  #debt-list td {
-    padding: 10px 4px;
-    font-size: 0.8rem;
+  .card-table tr {
+    padding: 12px 0;
+    border-bottom: 1px solid var(--border);
   }
 
-  #debt-list .row-buttons button {
-    padding: 2px 8px;
-    font-size: 0.8rem;
+  .card-table tr.total {
+    padding: 12px;
+    background: var(--tint);
+  }
+
+  .card-table td {
+    display: flex;
+    gap: 12px;
+    justify-content: space-between;
+    padding: 2px 0;
+    text-align: right;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    border: 0;
+  }
+
+  .card-table td:first-child {
+    display: block;
+    font-size: 1rem;
+    font-weight: 600;
+    text-align: left;
+  }
+
+  .card-table td[data-label]:not(:first-child)::before {
+    color: var(--muted);
+    font-weight: 400;
+    text-align: left;
+    content: attr(data-label);
+  }
+
+  /* No result yet: the "Result" line already says why */
+  #performance td.none {
+    display: none;
+  }
+
+  .card-table td:not([data-label]) {
+    justify-content: flex-start;
+    margin-top: 8px;
+  }
+
+  .swipe-hint {
+    display: block;
+  }
+
+  /* Big enough for a thumb */
+  button.small,
+  button.delete,
+  .controls button,
+  .user-switch select,
+  .plan-step details summary,
+  .fold summary,
+  .macro > summary,
+  #plan-missing summary,
+  #plan-sources summary {
+    min-height: 44px;
+  }
+
+  .macro > summary,
+  #target-edit > summary,
+  .fold summary,
+  .plan-step details details summary,
+  #plan-missing summary,
+  #plan-sources summary {
+    padding: 10px 0;
   }
 
   .save-bar button {

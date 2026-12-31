@@ -299,12 +299,14 @@ function planContribution(employer, gross) {
 
 // The way to a goal, one year at a time, with raises and new pay (see specs/014/spec.md).
 // plan: { opening, grossAnnual, raisePct, employer, planned (a month), returnPct, inflationPct,
-//         years, startYear, risesWithPay, steps: [{ year, grossAnnual, employerAnnual }],
+//         years, startYear, firstMonths, risesWithPay, steps: [{ year, grossAnnual, employerAnnual }],
 //         pots: [{ balance, monthly, ratePct, isTaxed }] }
 // "opening" and "planned" are invested and not taxed later. Each pot is other money with its own
 // rate (null means invested too). "isTaxed" money, such as an RRSP, is taxed when it comes out.
 // Money that goes in at work is invested, and taxed later.
-// Returns [{ year, pay, saved, balance, real, taxedReal }]. "real" is in today's dollars,
+// Results are for calendar years. "firstMonths" is how many months of the first year are left
+// (12 if not given), so the last year can also be a part of a year.
+// Returns [{ year, months, pay, saved, balance, real, taxedReal }]. "real" is in today's dollars,
 // and "taxedReal" is the part of it that is taxed later.
 function goalPath(plan) {
   const results = [];
@@ -318,12 +320,15 @@ function goalPath(plan) {
   let rise = 1;                // how much pay went up since today: 1.5 is 50% more
   let employerAnnual = null;   // a typed amount replaces the match
 
-  for (let index = 0; index < plan.years; index++) {
+  const total = plan.years * 12;
+  let elapsed = 0; // months
+  for (let index = 0; elapsed < total; index++) {
     const year = plan.startYear + index;
-    if (index > 0) {
+    const months = Math.min(total - elapsed, index === 0 ? plan.firstMonths ?? 12 : 12);
+    const step = plan.steps.find((item) => item.year === year);
+    if (index > 0 || step) { // raises come every January
       const riseBefore = rise;
-      const step = plan.steps.find((item) => item.year === year);
-      rise *= 1 + plan.raisePct / 100;
+      if (index > 0) rise *= 1 + plan.raisePct / 100;
       if (step && step.grossAnnual !== null && plan.grossAnnual) rise = step.grossAnnual / plan.grossAnnual;
       if (employerAnnual !== null && riseBefore > 0) employerAnnual *= rise / riseBefore;
       if (step && step.employerAnnual !== null) employerAnnual = step.employerAnnual;
@@ -337,17 +342,19 @@ function goalPath(plan) {
     const match = employerAnnual ?? employerMatch(plan.employer, pay ?? 0, yours).received;
     const saved = planned * 12 * depositRise + yours + match;
 
-    for (let month = 0; month < 12; month++) {
+    for (let month = 0; month < months; month++) {
       pots.forEach((pot) => { pot.balance = pot.balance * (1 + pot.growth) + pot.monthly * depositRise; });
       work.balance = work.balance * (1 + work.growth) + (yours + match) / 12;
     }
-    const sum = (list) => list.reduce((total, pot) => total + pot.balance, 0);
+    elapsed += months;
+    const sum = (list) => list.reduce((all, pot) => all + pot.balance, 0);
     const balance = sum([...pots, work]);
-    const prices = Math.pow(1 + plan.inflationPct / 100, index + 1);
+    const prices = Math.pow(1 + plan.inflationPct / 100, elapsed / 12);
     results.push({
       year,
+      months,
       pay: pay === null ? null : toCents(pay),
-      saved: toCents(saved),
+      saved: toCents(saved * months / 12),
       balance: toCents(balance),
       real: toCents(balance / prices),
       taxedReal: toCents(sum([...pots, work].filter((pot) => pot.isTaxed)) / prices)
@@ -366,8 +373,26 @@ function retirementTax(amount, province) {
   return toCents((federalTax + taxFromBrackets(yearly, provinces[province].brackets)) * RETIREMENT_YEARS);
 }
 
+// Monthly income after 65, before tax and in today's dollars.
+//   balance: savings at retirement, spread over RETIREMENT_YEARS without more growth
+//   taxed:   the part of the savings that is taxed when it comes out
+//   cpp:     CPP or QPP a month.  canadaYears: years in Canada from 18 to 65
+//   oas:     { monthly, reducedFrom, reducedPct }: the full amount, and the yearly income where it goes down
+function retirementIncome({ balance, taxed, cpp, canadaYears, oas }) {
+  const months = RETIREMENT_YEARS * 12;
+  // 40 years give the full OAS. Fewer than 10 give none.
+  const full = canadaYears < 10 ? 0 : oas.monthly * Math.min(canadaYears, 40) / 40;
+  const yearly = (taxed / months + cpp + full) * 12;
+  const cut = Math.max(0, yearly - oas.reducedFrom) * oas.reducedPct / 100 / 12;
+  const oasPaid = Math.max(0, full - cut);
+  const savings = Math.max(0, balance) / months;
+  return { savings: toCents(savings), cpp: toCents(cpp), oas: toCents(oasPaid), total: toCents(savings + cpp + oasPaid) };
+}
+
 // Project 36 months. Every month uses the yearly average, so a month with three paydays is not shown apart.
 // plan: { startMonth, income, expenses, employer, planned, debts, inflationPct, returnPct, startingCash }
+// Optional: deductible, the part of "planned" that goes to an RRSP or FHSA each month. With it, each April
+// has the tax refund for the months of the year before that are in this projection.
 function projectCashFlow(plan) {
   const { income, employer } = plan;
   const growth = plan.returnPct / 100 / 12;
@@ -375,6 +400,8 @@ function projectCashFlow(plan) {
   const startingDebt = debts.reduce((total, debt) => total + debt.balance, 0);
   let cash = plan.startingCash;
   let savings = 0;
+  let refundDue = 0;  // for the calendar year that just ended
+  let refundNext = 0; // for the calendar year that is running
   const months = [];
 
   for (let index = 0; index < 36; index++) {
@@ -404,7 +431,22 @@ function projectCashFlow(plan) {
     });
 
     const contributions = plan.planned + yoursFromPay;
-    const inflow = toCents(pay + bonus);
+
+    if (month.endsWith("-01")) {
+      refundDue = refundNext;
+      refundNext = 0;
+    }
+    let refund = 0;
+    if (plan.deductible > 0 && gross > 0) {
+      const taxFor = (extra) => estimateTakeHome(gross, income.province, yours + extra).net;
+      refundNext += (taxFor(plan.deductible * 12) - taxFor(0)) / 12;
+      if (month.endsWith("-04")) {
+        refund = refundDue;
+        refundDue = 0;
+      }
+    }
+
+    const inflow = toCents(pay + bonus + refund);
     const outflow = toCents(expenses + debtPayments + contributions);
     const net = toCents(inflow - outflow);
     cash += net;
@@ -414,6 +456,7 @@ function projectCashFlow(plan) {
     months.push({
       month, inflow, outflow, net,
       bonus: toCents(bonus),
+      refund: toCents(refund),
       expenses: toCents(expenses),
       debtPayments: toCents(debtPayments),
       contributions: toCents(contributions),
@@ -434,7 +477,7 @@ function groupMonths(months, size) {
   for (let start = 0; start < months.length; start += size) {
     const part = months.slice(start, start + size);
     const group = { ...part[part.length - 1], month: part[0].month, lastMonth: part[part.length - 1].month };
-    ["inflow", "outflow", "net", "bonus", "expenses", "debtPayments", "contributions", "employerMatch", "interest"].forEach((name) => {
+    ["inflow", "outflow", "net", "bonus", "refund", "expenses", "debtPayments", "contributions", "employerMatch", "interest"].forEach((name) => {
       group[name] = toCents(part.reduce((total, item) => total + item[name], 0));
     });
     group.deficits = part.filter((item) => item.net < 0).length;
@@ -587,6 +630,6 @@ if (typeof module !== "undefined") {
     HEATMAP_LIMITS, balanceLevel, monthBalances,
     cashErosion, extraFromRate, feeSaving, firstYearInterest,
     yearlyResults, balanceAfterYears, neededEachYear, goalPath,
-    timedGrowth, retirementTax
+    timedGrowth, retirementTax, retirementIncome
   };
 }
