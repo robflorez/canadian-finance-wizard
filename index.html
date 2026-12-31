@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Canadian Finance Wizard</title>
   <meta name="description" content="Log Canadian savings and investments, compare them with inflation, and simulate their growth.">
-  <!-- Data may only be requested from this site, so nothing can be sent elsewhere -->
-  <meta http-equiv="Content-Security-Policy" content="connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <!-- Data may only go to this site and to Firebase, which keeps the accounts -->
+  <meta http-equiv="Content-Security-Policy" content="connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com; object-src 'none'; base-uri 'none'; form-action 'none'">
   <link rel="stylesheet" href="styles.css">
 
   <!-- For the website, and for adding the app to an iPhone's Home Screen -->
@@ -30,7 +30,31 @@
       <div id="update-time"></div>
       <div id="update-message" class="message" role="status"></div>
     </div>
+    <div id="account-bar" class="account-bar" hidden>
+      <div>
+        <div id="account-email"></div>
+        <div id="account-status" class="message" role="status"></div>
+      </div>
+      <button type="button" id="sign-out" class="secondary small">Sign out</button>
+    </div>
   </div>
+
+  <!-- Shown on the website until someone signs in -->
+  <section id="sign-in" class="sign-in" hidden>
+    <h2>Sign in</h2>
+    <form id="sign-in-form">
+      <label>Email
+        <input type="email" id="sign-in-email" autocomplete="username" required>
+      </label>
+      <label>Password
+        <input type="password" id="sign-in-password" autocomplete="current-password" required>
+      </label>
+      <button type="submit" id="sign-in-button">Sign in</button>
+      <button type="button" id="password-email" class="link">First time, or forgot your password?</button>
+      <p class="message" id="sign-in-message" role="status"></p>
+    </form>
+    <p class="hint">Only approved emails can sign in. Your data is saved in your own account, and other people who use the app cannot see it.</p>
+  </section>
 
   <main>
     <!-- Retirement profile and goals -->
@@ -91,14 +115,17 @@
     <!-- Import a statement or screenshot -->
     <section class="card import">
       <h2>Import a statement or screenshot</h2>
-      <p class="hint">Your files are read on this computer and are never sent anywhere. You check everything before it is saved.</p>
+      <p class="hint">Your files and pictures are read on this device and are never sent anywhere. You check everything before it is saved.</p>
       <form id="import-form">
-        <label>CSV or PDF statement
+        <label>Screenshot, PDF or CSV statement
           <input type="file" id="import-file" accept=".csv,.txt,.pdf,.xls,.xlsx,image/*">
         </label>
         <label>Or paste text
           <textarea id="import-text" rows="5"></textarea>
-          <small>For a screenshot: open it in Preview, select the text in the picture, copy it, and paste it here. You can also paste cells from Excel.</small>
+          <small>
+            You can write it in your own words: "Deposited $500 in my TFSA on Dec 1, 2026".
+            You can also paste cells from Excel, or text copied from a picture.
+          </small>
         </label>
         <button type="submit">Read text</button>
         <p class="message" id="import-message" role="status"></p>
@@ -272,8 +299,7 @@
     <section class="card wide">
       <h2>Backup</h2>
       <p class="hint">
-        Your data is saved only in this browser, on this device. Make a backup regularly,
-        and use it to move your data to another device.
+        Keep your own copy of your data in a file, and use it to restore or move your data.
       </p>
       <div class="macro-buttons">
         <button type="button" id="backup-save">Back up all data</button>
@@ -354,7 +380,15 @@
     </form>
   </dialog>
 
+  <!-- A question with several answers -->
+  <dialog id="choice-dialog" aria-labelledby="choice-title">
+    <h2 id="choice-title"></h2>
+    <p id="choice-text"></p>
+    <div id="choice-buttons" class="macro-buttons"></div>
+  </dialog>
+
   <script src="simulator.js"></script>
+  <script src="cloud.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

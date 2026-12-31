@@ -126,6 +126,41 @@ h3 {
   to { transform: rotate(360deg); }
 }
 
+/* Accounts */
+.account-bar {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  margin-left: auto;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.account-bar button {
+  flex: none;
+}
+
+.sign-in {
+  max-width: 420px;
+  margin: 32px auto;
+  padding: 24px;
+  background: var(--tint);
+  border-radius: 4px;
+}
+
+/* Nothing else is shown until someone signs in */
+.signed-out main,
+.signed-out .update-bar {
+  display: none;
+}
+
+button.link {
+  padding: 8px 0;
+  color: var(--accent);
+  text-decoration: underline;
+  background: none;
+}
+
 /* A file field that looks like a button */
 .file-button {
   position: relative;
@@ -192,7 +227,7 @@ label {
 
 /* Keep hidden elements hidden, even labels */
 [hidden] {
-  display: none;
+  display: none !important;
 }
 
 input,
@@ -756,6 +791,21 @@ dialog.wide-dialog {
 
   .save-bar {
     display: block;
+  }
+
+  .update-bar {
+    flex-wrap: wrap;
+    gap: 4px 16px;
+  }
+
+  .account-bar {
+    flex: 1 0 100%;
+    justify-content: space-between;
+    text-align: left;
+  }
+
+  .sign-in {
+    margin: 16px;
   }
 
   .save-bar button {

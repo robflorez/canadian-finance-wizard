@@ -30,8 +30,14 @@ function load(key, fallback) {
   }
 }
 
+// The accounts part sets this, to send changes online
+let afterSave = null;
+
 function save(key, value) {
-  localStorage.setItem(key, JSON.stringify(value));
+  const text = JSON.stringify(value);
+  const isNew = localStorage.getItem(key) !== text;
+  localStorage.setItem(key, text);
+  if (isNew && afterSave) afterSave(key);
 }
 
 let entries = load(ENTRIES_KEY, []);
@@ -713,8 +719,8 @@ const PRODUCT_WORDS = [
   ["Savings", /\bsavings\b/i]
 ];
 
-const MONEY_IN = /\b(deposit|contribution|payroll|salary|received|transfer (in|from)|e-?transfer from|credit|refund)\b/i;
-const MONEY_OUT = /\b(withdrawal|purchase|payment|paid|debit|bill|sent|transfer (out|to)|e-?transfer to|cheque|atm)\b/i;
+const MONEY_IN = /\b(deposit(ed)?|contribut(ion|ed)|added|put|invested|saved|payroll|salary|received|transfer (in|from)|e-?transfer from|credit|refund)\b/i;
+const MONEY_OUT = /\b(withdrawal|withdrew|withdrawn|took|spent|purchase|payment|paid|debit|bill|sent|transfer (out|to)|e-?transfer to|cheque|atm)\b/i;
 const GROWTH_WORDS = /\b(interest|dividends?|distribution|fees?|service charge)\b/i;
 const TRADE_WORDS = /^\W*(buy|sell)\b|\b(bought|sold)\b/i;
 const OPENING_WORDS = /\b(opening|previous|starting|beginning|brought forward|balance forward)\b/i;
@@ -925,10 +931,118 @@ function readTable(text, separator) {
   return { found, opening: null, product: "", unclearDates: how.unclear };
 }
 
+// ---------- Import: tidying text from phones ----------
+
+const HEADING_WORDS = /^(date|description|details|transactions?|amount|balance|accounts?|type)s?$/i;
+
+// Write a date a number of days before today, such as "Yesterday"
+function daysAgo(days) {
+  const [year, month, day] = todayLocal().split("-").map(Number);
+  const date = new Date(year, month - 1, day - days);
+  return makeDate(date.getFullYear(), date.getMonth() + 1, date.getDate());
+}
+
+// "I deposited 500 in my TFSA" has no $ sign. Add one, but only if the line is
+// clearly about money, so an account number is not read as an amount.
+function markPlainAmount(line) {
+  const { dates, rest } = takeDates(line, false, todayLocal());
+  if (takeAmounts(rest).amounts.length > 0) return line;
+  const isAboutMoney = MONEY_IN.test(rest) || MONEY_OUT.test(rest) || BALANCE_WORDS.test(rest) ||
+    /\bdollars?\b/i.test(rest) || (dates.length > 0 && guessProduct(rest));
+  if (!isAboutMoney) return line;
+  const marked = rest.replace(/(?<![\w.,(#*-])(\d{1,3}(?:,\d{3})+|\d+)(?![\w,)]|\.\d|\s?%)(\s*dollars?\b)?/i, " $$$1 ");
+  return marked === rest ? line : [...dates.map((found) => found.date), marked].join(" ");
+}
+
+// Copied tables often lose their rows: first every date, then every name, then every
+// amount. If the counts match, put the rows back together.
+function joinColumns(lines) {
+  const kindOf = (line) => {
+    const { dates, rest } = takeDates(line, false, todayLocal());
+    const { amounts, rest: words } = takeAmounts(rest);
+    if (/[a-z]/i.test(words)) return amounts.length > 0 || dates.length > 0 ? "mixed" : "label";
+    if (amounts.length === 1 && dates.length === 0) return "amount";
+    return dates.length === 1 && amounts.length === 0 ? "date" : "mixed";
+  };
+  // Group neighbouring lines of the same kind, without column headings
+  const groups = [];
+  lines.filter((line) => !HEADING_WORDS.test(line)).forEach((line) => {
+    const kind = kindOf(line);
+    const group = groups[groups.length - 1];
+    if (group && group.kind === kind) group.lines.push(line);
+    else groups.push({ kind, lines: [line] });
+  });
+
+  let isJoined = false;
+  const result = [];
+  groups.forEach((group, index) => {
+    const labels = groups[index - 1];
+    const dates = groups[index - 2];
+    const isAfterLabels = group.kind === "amount" && labels && labels.kind === "label";
+    const hasDates = isAfterLabels && dates && dates.kind === "date" && dates.lines.length > 1;
+    const count = hasDates ? dates.lines.length : group.lines.length;
+    const names = isAfterLabels ? labels.lines.slice(-count) : [];
+    // The amounts may be followed by the same number of balances
+    const isMatch = names.length === count && count > 1 && (hasDates
+      ? [count, count * 2].includes(group.lines.length)
+      : names.every((name) => guessProduct(name)) || (count > 2 && labels.lines.length === count));
+    if (!isMatch) {
+      result.push(...group.lines);
+      return;
+    }
+    // Replace the separate dates and names with complete rows
+    result.splice(result.length - (hasDates ? labels.lines.length + count : count));
+    if (hasDates) result.push(...labels.lines.slice(0, -count));
+    names.forEach((name, row) => result.push([hasDates ? dates.lines[row] : "", name, group.lines[row], group.lines[row + count] ?? ""].join(" ").trim()));
+    isJoined = true;
+  });
+  return isJoined ? result : lines;
+}
+
+// Some apps show the date under each transaction, not above it. Returns the lines
+// with every date moved above its transaction, and whether the order is unclear.
+function moveDatesUp(lines) {
+  const isDate = (line) => {
+    const { dates, rest } = takeDates(line, false, todayLocal());
+    return dates.length === 1 && !/[a-z\d]/i.test(rest);
+  };
+  const hasAmount = (line) => takeAmounts(takeDates(line, false, todayLocal()).rest).amounts.length > 0;
+  // The balance at the top of the screen is not a transaction
+  const isMovement = (line, index) => hasAmount(line) && !BALANCE_WORDS.test(`${lines[index - 1] ?? ""} ${line}`);
+
+  const firstDate = lines.findIndex(isDate);
+  const firstMovement = lines.findIndex(isMovement);
+  if (firstDate === -1 || firstMovement === -1 || firstMovement > firstDate) return { lines, isUnclear: false };
+
+  // An amount comes before the first date. Cut the text after each date.
+  const blocks = [[]];
+  lines.forEach((line) => {
+    blocks[blocks.length - 1].push(line);
+    if (isDate(line)) blocks.push([]);
+  });
+  const isDateLast = blocks.pop().length === 0;
+  if (!isDateLast || !blocks.every((block) => block.some(hasAmount))) return { lines, isUnclear: true };
+  return { lines: blocks.flatMap((block) => [block[block.length - 1], ...block.slice(0, -1)]), isUnclear: false };
+}
+
+function tidyLines(text) {
+  const tidy = text.split("\n").map((line) => line
+    .replace(/\bCA?\$/g, "$")
+    .replace(/([a-z]{3}\.? \d{1,2}),(?=(19|20)\d\d\b)/gi, "$1, ") // "Dec 12,2026"
+    .replace(/(\d)\s*CAD\b/g, "$1").replace(/\bCAD\s*(?=[-+]?\$?\s*\d)/g, "")
+    .replace(/([-+−])\s+(?=\$)/g, "$1")
+    .replace(/^\s*(mon|tues?|wed(nes)?|thu(rs)?|fri|sat(ur)?|sun)(day)?\b[,.]?\s*/i, "")
+    .replace(/^\s*today\b/i, todayLocal()).replace(/^\s*yesterday\b/i, daysAgo(1))
+    .trim()).filter(Boolean);
+  const { lines, isUnclear } = moveDatesUp(tidy.map(markPlainAmount));
+  return { lines: joinColumns(lines), isUnclear };
+}
+
 // ---------- Import: lines of text (PDF files and screenshots) ----------
 
-function readLines(text) {
-  const how = learnDates(text);
+function readLines(original) {
+  const { lines, isUnclear: hasUnclearOrder } = tidyLines(original);
+  const how = learnDates(lines.join("\n"));
   const found = [];
   const products = new Set(); // products named outside the transactions
   let opening = null;
@@ -936,7 +1050,7 @@ function readLines(text) {
   let waiting = [];       // lines without an amount, which may describe the next one
   let last = null;        // the row just read, if its balance may be on the next line
 
-  text.split("\n").map((line) => line.trim()).filter(Boolean).forEach((line) => {
+  lines.forEach((line) => {
     const { dates, rest } = takeDates(line, how.dayFirst, how.latestDate);
     const { amounts, rest: words } = takeAmounts(rest);
     const ownLabel = /[a-z]/i.test(words) ? words.replace(/\s+/g, " ").trim() : "";
@@ -947,7 +1061,9 @@ function readLines(text) {
     if (amounts.length === 0) {
       if (ownLabel) {
         waiting = [...waiting, ownLabel].slice(-3);
-        if (guessProduct(ownLabel)) products.add(guessProduct(ownLabel));
+        // "Transfer to savings" names another account, not this one
+        const isMovement = MONEY_IN.test(ownLabel) || MONEY_OUT.test(ownLabel);
+        if (guessProduct(ownLabel) && !isMovement) products.add(guessProduct(ownLabel));
         last = null;
       }
       return;
@@ -977,12 +1093,14 @@ function readLines(text) {
         date: dates.length > 0 ? dates[0].date : how.latestDate,
         text: label, amount: 0, sign: 0, balance: signedValue(newest), product, isBalance: true, isSummary: true
       });
-    } else if (currentDate) {
+    } else if (currentDate || isMovement) {
       const hasBalance = amounts.length > 1;
       const amount = hasBalance ? amounts[amounts.length - 2] : newest;
       const row = {
-        date: currentDate, text: label, amount: amount.value, sign: amount.sign,
-        balance: hasBalance ? signedValue(newest) : null, product: "", isBalance: false
+        date: currentDate || todayLocal(), hasNoDate: !currentDate, hasUnclearOrder,
+        text: label, amount: amount.value, sign: amount.sign,
+        balance: hasBalance ? signedValue(newest) : null, isBalance: false,
+        product: /transfer/i.test(ownLabel) ? "" : guessProduct(ownLabel)
       };
       found.push(row);
       if (!hasBalance) last = row;
@@ -1067,6 +1185,16 @@ function prepareRows(result) {
       }
       if (row.balance !== null) lastBalance = row.balance;
       else if (lastBalance !== null && sign !== 0) lastBalance = roundCents(lastBalance + sign * row.amount);
+    }
+
+    if (row.hasNoDate) {
+      include = false;
+      notes.push("No date found, so today is used. Check it, then tick the row.");
+    }
+
+    if (row.hasUnclearOrder && !row.hasNoDate) {
+      include = false;
+      notes.push("The date may belong to another row. Check it, then tick the row.");
     }
 
     if (/\bUSD\b|US\$/.test(row.text)) {
@@ -1384,9 +1512,81 @@ function joinPieces(pieces) {
   });
 }
 
+// ---------- Import: reading pictures ----------
+//
+// Browsers cannot read text in pictures, so this uses Tesseract, the free library
+// in the ocr folder. It runs on this device: the picture is never sent anywhere.
+
+let pictureReader = null; // loaded the first time it is needed
+
+function loadPictureReader(showProgress) {
+  pictureReader ??= (async () => {
+    await new Promise((resolve, reject) => {
+      const script = makeElement("script");
+      script.src = "ocr/tesseract.min.js";
+      script.onload = resolve;
+      script.onerror = reject;
+      document.head.appendChild(script);
+    });
+    const folder = new URL("ocr", document.baseURI).href;
+    const reader = await Tesseract.createWorker("eng", 1, {
+      workerPath: `${folder}/worker.min.js`,
+      corePath: `${folder}/tesseract-core-simd-lstm.wasm.js`,
+      langPath: folder,
+      workerBlobURL: false,
+      logger: (step) => showProgress(step)
+    });
+    // 6 means "one block of text", which keeps a name and its amount on the same line
+    await reader.setParameters({ tessedit_pageseg_mode: "6", preserve_interword_spaces: "1" });
+    return reader;
+  })();
+  pictureReader.catch(() => { pictureReader = null; }); // allow another try
+  return pictureReader;
+}
+
+// Make the picture easier to read: large, grey, and dark text on white
+async function preparePicture(file) {
+  const picture = await createImageBitmap(file);
+  const scale = Math.min(3, Math.max(0.5, 1600 / picture.width), Math.sqrt(16000000 / (picture.width * picture.height)));
+  const canvas = makeElement("canvas");
+  canvas.width = Math.round(picture.width * scale);
+  canvas.height = Math.round(picture.height * scale);
+  const pen = canvas.getContext("2d");
+  pen.fillStyle = "#fff";
+  pen.fillRect(0, 0, canvas.width, canvas.height);
+  pen.drawImage(picture, 0, 0, canvas.width, canvas.height);
+
+  const image = pen.getImageData(0, 0, canvas.width, canvas.height);
+  const dots = image.data;
+  let total = 0;
+  for (let i = 0; i < dots.length; i += 4) {
+    const grey = 0.3 * dots[i] + 0.59 * dots[i + 1] + 0.11 * dots[i + 2];
+    dots[i] = dots[i + 1] = dots[i + 2] = grey;
+    total += grey;
+  }
+  if (total / (dots.length / 4) < 110) { // dark mode: reverse it
+    for (let i = 0; i < dots.length; i += 4) dots[i] = dots[i + 1] = dots[i + 2] = 255 - dots[i];
+  }
+  pen.putImageData(image, 0, 0);
+  return canvas;
+}
+
+async function readPicture(file, showText) {
+  const reader = await loadPictureReader((step) => {
+    const part = `${Math.round((step.progress || 0) * 100)}%`;
+    showText(step.status === "recognizing text" ? `Reading the picture… ${part}` : "Getting the text reader ready. The first time can take a minute…");
+  });
+  const { data } = await reader.recognize(await preparePicture(file));
+  // Correct the usual misreadings
+  return data.text
+    .replace(/\bT[EF]SA\b/g, "TFSA")
+    .replace(/§\s*(?=\d)|\bS(?=\d[\d,]*\.\d\d\b)/g, "$");
+}
+
 // ---------- Import: form and review table ----------
 
-const PASTE_HELP = "Open it in Preview, select and copy the text, and paste it in the box below.";
+const PASTE_HELP = "On an iPhone, open it in Photos, hold your finger on the text, tap Select All, then Copy. " +
+  "On a Mac, open it in Preview, select the text and copy it. Then paste it in the box below.";
 let reviewRows = []; // the rows being checked, with their input fields
 
 function readText(text, fileName) {
@@ -1420,7 +1620,7 @@ function showReview(result) {
   const rows = prepareRows(result);
   if (rows.length === 0) {
     closeReview();
-    byId("import-message").textContent = "No transactions or balances were found. If this is a PDF, " + PASTE_HELP[0].toLowerCase() + PASTE_HELP.slice(1);
+    byId("import-message").textContent = "No amounts were found. Each line needs an amount and what it is for, such as: Deposited $500 in my TFSA on Dec 1, 2026.";
     return;
   }
 
@@ -1477,7 +1677,18 @@ byId("import-file").addEventListener("change", async () => {
 
   const message = byId("import-message");
   if (file.type.startsWith("image/")) {
-    message.textContent = "Browsers cannot read the text in pictures. " + PASTE_HELP;
+    if (!/^https?:$/.test(location.protocol)) {
+      message.textContent = "Pictures can only be read on the website. " + PASTE_HELP;
+      return;
+    }
+    try {
+      const text = await readPicture(file, (step) => { message.textContent = step; });
+      byId("import-text").value = text.trim(); // so it can be corrected and read again
+      readText(text, file.name);
+      if (reviewRows.length > 0) message.textContent += " Compare every amount with your picture: some may be misread.";
+    } catch (error) {
+      message.textContent = "This picture could not be read. " + PASTE_HELP;
+    }
     return;
   }
   if (/\.xlsx?$/i.test(file.name)) {
@@ -3102,18 +3313,18 @@ async function giveFile(name, data) {
   return true;
 }
 
+function makeBackup(data) {
+  return { app: "canadian-finance-wizard", backupVersion: 1, data };
+}
+
 byId("backup-save").addEventListener("click", async () => {
-  const data = {};
-  BACKUP_KEYS.forEach((key) => {
-    const value = load(key, null);
-    if (value !== null) data[key] = value;
-  });
+  const data = collectData();
   if (Object.keys(data).length === 0) {
     byId("backup-message").textContent = "There is nothing to back up yet.";
     return;
   }
   const isGiven = await giveFile(`finance-wizard-backup-${todayLocal()}.json`,
-    { app: "canadian-finance-wizard", backupVersion: 1, savedOn: todayLocal(), data });
+    makeBackup(data));
   byId("backup-message").textContent = isGiven
     ? "Backup created. It contains your financial data, so keep it private."
     : "Backup cancelled.";
@@ -3128,8 +3339,8 @@ function readBackup(text) {
     return { problems: ["This is not a valid backup file."] };
   }
   const data = backup && backup.app === "canadian-finance-wizard" ? backup.data : null;
-  const keys = data && typeof data === "object" ? BACKUP_KEYS.filter((key) => key in data) : [];
-  if (keys.length === 0) return { problems: ["This file is not a Finance Wizard backup."] };
+  const keys = data && typeof data === "object" ? BACKUP_KEYS.filter((key) => key in data) : null;
+  if (keys === null) return { problems: ["This file is not a Finance Wizard backup."] };
   return { data, problems: keys.flatMap((key) => checkSavedValue(key, data[key])) };
 }
 
@@ -3145,26 +3356,338 @@ byId("backup-file").addEventListener("change", async () => {
     result = { problems: ["This file could not be read."] };
   }
   input.value = ""; // so the same file can be chosen again
+  if (result.problems.length === 0 && Object.keys(result.data).length === 0) result.problems.push("This backup is empty.");
   if (result.problems.length > 0) {
     showProblems(message, "Nothing was restored:", result.problems);
     return;
   }
   if (!window.confirm("Replace everything saved in this browser with this backup? This cannot be undone.")) return;
 
-  const before = BACKUP_KEYS.map((key) => [key, localStorage.getItem(key)]);
   try {
-    BACKUP_KEYS.forEach((key) => {
-      if (key in result.data) save(key, result.data[key]);
-      else localStorage.removeItem(key);
-    });
+    replaceSavedData(result.data);
   } catch (error) {
-    // For example, the browser is out of space: put the old data back
-    before.forEach(([key, text]) => (text === null ? localStorage.removeItem(key) : localStorage.setItem(key, text)));
-    message.textContent = "The backup could not be saved in this browser. Your data was not changed.";
+    message.textContent = error.message;
     return;
+  }
+  if (account) { // send it to the account after the page opens again
+    account.hasChanges = true;
+    saveAccount();
   }
   location.reload();
 });
+
+// ---------- Accounts ----------
+//
+// See specs/005/spec.md. cloud.js talks to Firebase; this part decides when.
+// The browser keeps a working copy, so the app also works without internet.
+
+const ACCOUNT_KEY = "cfw_account";
+const hasAccounts = Boolean(FIREBASE.apiKey && FIREBASE.projectId) && /^https?:$/.test(location.protocol);
+
+// { uid, email, refreshToken, version, hasChanges, needsSignIn }, or null.
+//   version    - the account's version that this browser last had
+//   hasChanges - this browser has something the account does not have yet
+let account = hasAccounts ? load(ACCOUNT_KEY, null) : null;
+let session = null;    // also has the short-lived key, which is never saved
+let sendTimer = null;
+let isSending = false;
+
+function saveAccount() {
+  if (session) account.refreshToken = session.refreshToken;
+  save(ACCOUNT_KEY, account);
+  showAccount();
+}
+
+// Everything saved in this browser, as { key: value }
+function collectData() {
+  const data = {};
+  BACKUP_KEYS.forEach((key) => {
+    const value = load(key, null);
+    if (value !== null) data[key] = value;
+  });
+  return data;
+}
+
+function hasLocalData() {
+  const data = collectData();
+  return Boolean(data[ENTRIES_KEY]?.length || data[GOALS_KEY] || data[LEDGER_KEY]);
+}
+
+// Replace what is saved in this browser. If the browser runs out of space, nothing changes.
+function replaceSavedData(data) {
+  const before = BACKUP_KEYS.map((key) => [key, localStorage.getItem(key)]);
+  try {
+    BACKUP_KEYS.forEach((key) => {
+      if (key in data) localStorage.setItem(key, JSON.stringify(data[key]));
+      else localStorage.removeItem(key);
+    });
+  } catch (error) {
+    before.forEach(([key, text]) => (text === null ? localStorage.removeItem(key) : localStorage.setItem(key, text)));
+    throw new Error("This browser has no space left. Your data was not changed.");
+  }
+}
+
+// Use the data that came from the account
+function useAccountData(text, version) {
+  const { data, problems } = text === null ? { data: {}, problems: [] } : readBackup(text);
+  if (problems.length > 0) throw new Error(`The data in your account has a problem. ${problems[0]}`);
+  replaceSavedData(data);
+  account.version = version;
+  account.hasChanges = false;
+  saveAccount();
+  entries = [];
+  goals = null;
+  insights = null;
+  ledger = emptyLedger();
+  readAllSavedData();
+  fillGoalsForm();
+  showEverything();
+  showInsights();
+  showLedger();
+}
+
+function accountText() {
+  return JSON.stringify(makeBackup(collectData()));
+}
+
+// If Firebase no longer accepts this device, ask for the password again. Nothing is deleted.
+function noteCloudProblem(error) {
+  if (SIGN_IN_AGAIN.includes(error.code)) {
+    account.needsSignIn = true;
+    saveAccount();
+  }
+  showAccount(error);
+}
+
+// Send this browser's changes to the account
+async function sendChanges() {
+  clearTimeout(sendTimer);
+  if (!session || account.needsSignIn || !account.hasChanges || isSending) return;
+  isSending = true;
+  showAccount();
+  const text = accountText();
+  try {
+    account.version = await cloudSave(session, text, account.version);
+    account.hasChanges = accountText() !== text; // something may have changed while sending
+    isSending = false;
+    saveAccount();
+    if (account.hasChanges) sendSoon();
+  } catch (error) {
+    isSending = false;
+    if (error.code === "CHANGED") await getChanges();
+    else noteCloudProblem(error);
+  }
+}
+
+function sendSoon() {
+  clearTimeout(sendTimer);
+  sendTimer = setTimeout(sendChanges, 1000);
+}
+
+// Get what another device saved. If both sides changed, the person chooses.
+async function getChanges() {
+  if (!session || account.needsSignIn || isSending) return;
+  try {
+    const online = await cloudLoad(session);
+    if (online.version === account.version) {
+      saveAccount();
+      if (account.hasChanges) await sendChanges();
+      return;
+    }
+    if (!account.hasChanges || online.text === accountText()) {
+      useAccountData(online.text, online.version);
+      return;
+    }
+    const choice = await askChoice("Your account changed on another device",
+      "This device also has changes that are not in your account. Which copy do you want to keep? The other one will be replaced.",
+      [["account", "Use my account's copy"], ["device", "Keep this device's copy"], ["later", "Decide later"]]);
+    if (choice === "account") useAccountData(online.text, online.version);
+    if (choice === "device") {
+      account.version = online.version;
+      await sendChanges();
+    }
+    if (choice === "later") showAccount(new Error("Not saved online yet: your account changed on another device. Click Update to choose."));
+  } catch (error) {
+    noteCloudProblem(error);
+    throw error;
+  }
+}
+
+// Ask a question with several buttons. Closing the window means the last choice.
+function askChoice(title, text, options) {
+  return new Promise((resolve) => {
+    const dialog = byId("choice-dialog");
+    byId("choice-title").textContent = title;
+    byId("choice-text").textContent = text;
+    dialog.returnValue = "";
+    byId("choice-buttons").replaceChildren(...options.map(([value, label], index) =>
+      makeButton(label, () => dialog.close(value), index === 0 ? "" : "secondary")));
+    dialog.addEventListener("close", () => resolve(dialog.returnValue || options[options.length - 1][0]), { once: true });
+    dialog.showModal();
+  });
+}
+
+function showAccount(problem) {
+  if (!hasAccounts) return;
+  const isSignedIn = Boolean(account && !account.needsSignIn);
+  document.body.classList.toggle("signed-out", !isSignedIn);
+  byId("sign-in").hidden = isSignedIn;
+  byId("account-bar").hidden = !isSignedIn;
+  if (account && account.needsSignIn && !byId("sign-in-email").value) {
+    byId("sign-in-email").value = account.email;
+    byId("sign-in-message").textContent = "Please sign in again. Your data on this device is safe.";
+  }
+  if (!isSignedIn) return;
+  byId("account-email").textContent = account.email;
+  let status = "Saved online";
+  if (isSending) status = "Saving online…";
+  else if (problem && problem.code !== "OFFLINE") status = `⚠ ${problem.message}`;
+  else if (account.hasChanges) status = "⚠ Not saved online yet";
+  else if (problem) status = "Offline";
+  byId("account-status").textContent = status;
+}
+
+async function signIn(email, password) {
+  const newSession = await cloudSignIn(email, password);
+  const online = await cloudLoad(newSession); // also proves that this email is approved
+
+  if (account && account.uid !== newSession.uid) {
+    if (account.hasChanges) {
+      throw new Error(`This browser has data of ${account.email} that is not saved online yet. They need to sign in first.`);
+    }
+    replaceSavedData({}); // that copy is already in the other person's account
+    account = null;
+  }
+
+  if (account) { // the same person, signing in again
+    session = newSession;
+    account = { ...account, email: newSession.email, needsSignIn: false };
+    saveAccount();
+    await getChanges();
+    return;
+  }
+
+  // First sign-in here. Is there data from before accounts existed?
+  let useLocal = false;
+  if (hasLocalData()) {
+    const options = [["add", "Put it in my account"], ["skip", "Do not use it"], ["cancel", "Cancel"]];
+    const choice = await askChoice("This browser already has data", online.text === null
+      ? "Do you want to put it in your account? If you do not use it, it is removed from this browser."
+      : "Your account also has data. If you put this browser's data in your account, it replaces the account's data. If you do not use it, it is removed from this browser.",
+    online.text === null ? options : [options[1], options[0], options[2]]);
+    if (choice === "cancel") throw new Error("Sign-in cancelled. Nothing was changed.");
+    useLocal = choice === "add";
+  }
+  session = newSession;
+  account = { uid: newSession.uid, email: newSession.email, refreshToken: newSession.refreshToken, version: online.version, hasChanges: useLocal, needsSignIn: false };
+  if (useLocal) {
+    saveAccount();
+    await sendChanges();
+  } else {
+    try {
+      useAccountData(online.text, online.version);
+    } catch (error) {
+      session = null;
+      account = null;
+      localStorage.removeItem(ACCOUNT_KEY);
+      throw error;
+    }
+  }
+}
+
+async function signOut() {
+  if (account.hasChanges) await sendChanges();
+  if (account.hasChanges || isSending) {
+    window.alert("Your latest changes are not saved online yet, so you are still signed in. Check your internet connection and try again.");
+    return;
+  }
+  clearTimeout(sendTimer);
+  session = null;
+  account = null;
+  [...BACKUP_KEYS, ACCOUNT_KEY, LAST_UPDATE_KEY, `${LEDGER_KEY}_damaged`].forEach((key) => localStorage.removeItem(key));
+  location.reload();
+}
+
+async function startAccounts() {
+  if (!hasAccounts) return;
+  byId("sign-in-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const button = byId("sign-in-button");
+    const message = byId("sign-in-message");
+    if (button.disabled) return;
+    button.disabled = true;
+    message.textContent = "Signing in…";
+    try {
+      await signIn(byId("sign-in-email").value.trim(), byId("sign-in-password").value);
+      byId("sign-in-form").reset();
+      message.textContent = "";
+      window.scrollTo(0, 0);
+    } catch (error) {
+      message.textContent = `⚠ ${error.message}`;
+      byId("sign-in-password").value = "";
+    }
+    button.disabled = false;
+    showAccount();
+  });
+
+  byId("password-email").addEventListener("click", async () => {
+    const email = byId("sign-in-email");
+    const message = byId("sign-in-message");
+    if (!email.value.trim() || !email.checkValidity()) {
+      message.textContent = "Type your email first, then click the link again.";
+      email.focus();
+      return;
+    }
+    message.textContent = "Sending…";
+    try {
+      await cloudSendPasswordEmail(email.value.trim());
+    } catch (error) {
+      if (error.code !== "EMAIL_NOT_FOUND") {
+        message.textContent = `⚠ ${error.message}`;
+        return;
+      }
+    }
+    // The same answer for every email, so nobody can find out who has an account
+    message.textContent = "If this email is approved, you will get a link to choose your password. Check your spam folder too.";
+  });
+
+  byId("sign-out").addEventListener("click", signOut);
+  window.addEventListener("online", () => getChanges().catch(() => {}));
+
+  // save() calls this after every change
+  afterSave = (key) => {
+    // Insights arrive by themselves on every device, so they are not a change to send
+    if (!account || !BACKUP_KEYS.includes(key) || key === INSIGHTS_KEY) return;
+    account.hasChanges = true;
+    saveAccount();
+    sendSoon();
+  };
+
+  // Another tab of this browser changed something: use it here too
+  window.addEventListener("storage", (event) => {
+    if (event.key === ACCOUNT_KEY) {
+      const other = load(ACCOUNT_KEY, null);
+      if (!other || !account || other.uid !== account.uid) location.reload();
+      else {
+        account = other;
+        showAccount();
+      }
+    } else if (BACKUP_KEYS.includes(event.key) && account) {
+      try {
+        readAllSavedData();
+        showEverything();
+        showLedger();
+      } catch (error) {
+        // The other tab is still writing. Update will read it again.
+      }
+    }
+  });
+
+  showAccount();
+  if (!account) return;
+  session = { uid: account.uid, email: account.email, refreshToken: account.refreshToken };
+  await getChanges().catch(() => {}); // the message is already on screen
+}
 
 // ---------- Update button ----------
 //
@@ -3247,7 +3770,12 @@ async function updateEverything() {
   let undo = null;
   try {
     // A short wait lets the browser draw the spinner before the calculations
-    const [note] = await Promise.all([fetchInsights(), new Promise((resolve) => setTimeout(resolve, 400))]);
+    let note = "";
+    await Promise.all([
+      getChanges().catch((error) => { note = `${error.message} Results use the data on this device.`; }),
+      new Promise((resolve) => setTimeout(resolve, 400))
+    ]);
+    note = await fetchInsights() || note;
 
     undo = rememberResults();
     readAllSavedData();
@@ -3288,12 +3816,13 @@ byId("flame-hint").textContent =
   `🔥 marks contributions of ${money.format(SIGNIFICANT_AMOUNT)} or more.`;
 
 // Fill the goals form with what was saved last time
-if (goals) {
-  byId("current-age").value = goals.currentAge;
-  byId("retirement-age").value = goals.retirementAge;
-  byId("target-amount").value = goals.targetAmount;
-  byId("inflation-rate").value = goals.inflationRate;
+function fillGoalsForm() {
+  byId("current-age").value = goals ? goals.currentAge : "";
+  byId("retirement-age").value = goals ? goals.retirementAge : "";
+  byId("target-amount").value = goals ? goals.targetAmount : "";
+  byId("inflation-rate").value = goals ? goals.inflationRate : "";
 }
+fillGoalsForm();
 
 showEverything();
-fetchInsights();
+startAccounts().then(fetchInsights);
