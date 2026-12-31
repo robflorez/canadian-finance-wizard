@@ -38,7 +38,7 @@ body {
 
 /* The purple band fills the screen, but its text lines up with the page below */
 header {
-  padding: 40px max(16px, calc((100% - 968px) / 2));
+  padding: 24px max(16px, calc((100% - 968px) / 2));
   color: #fff;
   background-color: var(--accent-dark);
   /* Two sets of fine rings that cross, like the engraved lines on a bill */
@@ -49,8 +49,13 @@ header {
 }
 
 header p {
-  max-width: 48ch;
-  margin: 8px 0 0;
+  max-width: 60ch;
+  margin: 4px 0 0;
+}
+
+html {
+  /* Keep headings clear of the bar at the top */
+  scroll-padding-top: 120px;
 }
 
 h1,
@@ -62,7 +67,7 @@ h3 {
 
 h1 {
   margin: 0;
-  font-size: 2.5rem;
+  font-size: 2rem;
   font-weight: 600;
 }
 
@@ -79,30 +84,98 @@ h3 {
   font-weight: 600;
 }
 
-/* Update bar: stays at the top while scrolling */
-.update-bar {
+/* Users, Update and the menu: stay at the top while scrolling */
+.top-bar {
   position: sticky;
   top: 0;
   z-index: 1;
-  display: flex;
-  gap: 16px;
-  align-items: center;
-  padding: 8px max(16px, calc((100% - 968px) / 2));
-  font-size: 0.875rem;
+  padding: 8px max(16px, calc((100% - 968px) / 2)) 0;
   background: var(--background);
   border-bottom: 1px solid var(--border);
 }
 
-.update-bar button {
-  flex: none;
-  font-size: 1rem;
+.controls {
+  display: flex;
+  gap: 8px;
+  align-items: center;
 }
 
-.update-bar .good {
+.controls button {
+  flex: none;
+}
+
+#update-button {
+  margin-left: auto;
+}
+
+.user-switch {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+  margin: 0;
+}
+
+.user-switch select {
+  width: 220px;
+  min-width: 0;
+  min-height: 36px;
+  margin: 0;
+  padding: 4px 8px;
+  text-overflow: ellipsis;
+}
+
+#menu {
+  display: flex;
+  gap: 24px;
+  margin-top: 4px;
+}
+
+#menu a {
+  padding: 10px 0 7px;
+  font-weight: 600;
+  color: var(--muted);
+  text-decoration: none;
+  white-space: nowrap;
+  border-bottom: 3px solid transparent;
+}
+
+#menu a:hover {
+  color: var(--accent);
+}
+
+#menu a[aria-current] {
+  color: var(--accent-dark);
+  border-color: var(--accent);
+}
+
+/* Users window: long names go to the next line */
+#users-list {
+  max-height: 50vh;
+  margin-bottom: 16px;
+  overflow-y: auto;
+}
+
+#users-list td {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* When the results were updated, and where the data is saved */
+.status-bar {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  padding: 8px max(16px, calc((100% - 968px) / 2)) 0;
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+
+.status-bar .good {
   color: var(--good);
 }
 
-.update-bar .bad {
+.status-bar .bad {
   color: var(--bad);
 }
 
@@ -112,8 +185,8 @@ h3 {
   height: 16px;
   margin-right: 8px;
   vertical-align: -2px;
-  border: 2px solid rgba(255, 255, 255, 0.4);
-  border-top-color: #fff;
+  border: 2px solid var(--border);
+  border-top-color: currentColor;
   border-radius: 50%;
   animation: spin 0.8s linear infinite;
 }
@@ -138,20 +211,6 @@ h3 {
 
 .account-bar button {
   flex: none;
-}
-
-.sign-in {
-  max-width: 420px;
-  margin: 32px auto;
-  padding: 24px;
-  background: var(--tint);
-  border-radius: 4px;
-}
-
-/* Nothing else is shown until someone signs in */
-.signed-out main,
-.signed-out .update-bar {
-  display: none;
 }
 
 button.link {
@@ -186,17 +245,19 @@ button.link {
   outline-offset: 2px;
 }
 
-/* Two columns on wide screens */
 main {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 24px;
   max-width: 1000px;
   margin: 0 auto;
   padding: 24px 16px 48px;
 }
 
-/* The two forms sit on a tinted panel: this is where you type */
+/* One view is shown at a time */
+.view {
+  display: grid;
+  gap: 32px;
+}
+
+/* Forms sit on a tinted panel: this is where you type */
 .card {
   min-width: 0;
   padding: 24px;
@@ -206,16 +267,20 @@ main {
 
 /* Results sit directly on the page, separated by a line */
 .card.wide {
-  grid-column: 1 / -1;
   padding: 24px 0 0;
   background: none;
   border-top: 2px solid var(--accent-dark);
   border-radius: 0;
 }
 
-/* The import panel uses the full width, because its table is wide */
-.card.import {
-  grid-column: 1 / -1;
+/* The first section of a view needs no line above it */
+.card.wide.first {
+  padding-top: 0;
+  border-top: none;
+}
+
+h2.sub {
+  margin-top: 40px;
 }
 
 /* Forms */
@@ -507,6 +572,67 @@ tr.total td {
 
 tr.short td {
   color: var(--bad);
+}
+
+/* Overview */
+.macro-grid.four {
+  grid-template-columns: repeat(4, 1fr);
+  gap: 16px;
+}
+
+#overview .macro-card h3 {
+  margin: 0;
+  font-size: 0.95rem;
+  color: var(--muted);
+}
+
+#overview .macro-card.first-steps {
+  margin-bottom: 24px;
+  padding: 24px;
+}
+
+#overview .first-steps h3 {
+  font-size: 1.25rem;
+  color: var(--accent-dark);
+}
+
+#overview .macro-card button {
+  margin-top: 12px;
+}
+
+.first-steps ol,
+.alerts {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.first-steps li,
+.alerts li {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.first-steps li:last-child {
+  border-bottom: none;
+}
+
+.first-steps .hint {
+  margin: 0;
+}
+
+.first-steps .done strong {
+  color: var(--good);
+}
+
+#overview .first-steps button,
+.alerts button {
+  flex: none;
+  margin: 0;
 }
 
 /* Personalized Advice */
@@ -892,15 +1018,14 @@ dialog.wide-dialog {
 /* One column on phones */
 @media (max-width: 650px) {
   header {
-    padding-top: 24px;
-    padding-bottom: 24px;
+    padding-top: 16px;
+    padding-bottom: 16px;
   }
 
   h1 {
-    font-size: 2rem;
+    font-size: 1.6rem;
   }
 
-  main,
   .peaks,
   .macro-grid,
   .macro-grid.two,
@@ -943,7 +1068,73 @@ dialog.wide-dialog {
     grid-template-columns: 100px 1fr 80px;
   }
 
-  .update-bar {
+  .macro-grid.four {
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+
+  .macro-grid.four .big {
+    font-size: 1.2rem;
+  }
+
+  .controls {
+    gap: 6px;
+  }
+
+  .controls button {
+    padding: 4px 8px;
+    font-size: 0.8rem;
+  }
+
+  .user-switch {
+    flex: 1;
+  }
+
+  .user-switch span {
+    display: none;
+  }
+
+  .user-switch select {
+    width: 100%;
+  }
+
+  /* Only a symbol, to leave room for the user's name. Screen readers still read "Update". */
+  #update-label {
+    font-size: 0;
+  }
+
+  #update-label::before {
+    font-size: 1.1rem;
+    content: "↻" / "";
+  }
+
+  .busy #update-label::before {
+    content: "";
+  }
+
+  .busy .spinner {
+    margin-right: 0;
+  }
+
+  #users-list .row-buttons {
+    flex-wrap: wrap;
+  }
+
+  #users-list th,
+  #users-list td {
+    padding: 10px 4px;
+  }
+
+  #menu {
+    gap: 4px;
+    justify-content: space-between;
+  }
+
+  #menu a {
+    font-size: 0.8rem;
+  }
+
+  .status-bar {
     flex-wrap: wrap;
     gap: 4px 16px;
   }
@@ -954,8 +1145,10 @@ dialog.wide-dialog {
     text-align: left;
   }
 
-  .sign-in {
-    margin: 16px;
+  .alerts li {
+    flex-direction: column;
+    gap: 8px;
+    align-items: flex-start;
   }
 
   /* Edit and Delete stay in view while these tables scroll sideways */

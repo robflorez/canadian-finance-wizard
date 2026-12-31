@@ -1,5 +1,6 @@
 // Canadian Finance Wizard
-// Everything is saved in your browser's localStorage. Nothing is sent anywhere.
+// Everything is saved in your browser's localStorage, separately for each user.
+// It is sent only to a user's own online account, if they sign in.
 
 // ---------- Settings ----------
 
@@ -18,12 +19,145 @@ const MONTH_NAMES = [
 // Formats numbers as Canadian dollars, e.g. $1,234.50
 const money = new Intl.NumberFormat("en-CA", { style: "currency", currency: "CAD" });
 
+// ---------- Users ----------
+//
+// Anyone can create a user, and each one has their own data (see specs/009/spec.md).
+// The key "cfw.goals" of the user "u1" is saved as "cfw_user.u1.cfw.goals".
+
+const USERS_KEY = "cfw_users_v1"; // { activeId, list: [{ id, name, province, targetAmount, createdDate }] }
+
+// Every key that belongs to one user
+const USER_DATA_KEYS = [
+  ENTRIES_KEY, GOALS_KEY, "cfw_macro_insights", "cfw_ledger_v1", "cfw_ledger_v1_damaged",
+  "cfw_advice_v1", "cfw_profile_v1", "cfw_debts_v1", "cfw_last_update", "cfw_account"
+];
+
+function userKey(id, key) {
+  return `cfw_user.${id}.${key}`;
+}
+
+function newUser(name, province = null, targetAmount = null) {
+  const id = `u${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  return { id, name, province, targetAmount, createdDate: todayLocal() };
+}
+
+// The saved list of users. If it is missing or damaged, build it again from the data we find.
+function readUsers() {
+  let saved = null;
+  try {
+    saved = JSON.parse(localStorage.getItem(USERS_KEY));
+  } catch (error) {
+    // Damaged: handled below
+  }
+  if (saved && Array.isArray(saved.list)) {
+    const list = saved.list.filter((user) => user && typeof user.id === "string" && typeof user.name === "string");
+    if (list.length > 0) return { activeId: saved.activeId, list };
+  }
+  const ids = new Set(Object.keys(localStorage)
+    .filter((key) => key.startsWith("cfw_user."))
+    .map((key) => key.split(".")[1]));
+  return { activeId: null, list: [...ids].map((id, index) => ({ ...newUser(`Recovered user ${index + 1}`), id })) };
+}
+
+// Before users existed, the data was saved without a user id. Give it to a user.
+// The old copy is removed only after every new copy was checked.
+function moveOldData(users) {
+  const old = USER_DATA_KEYS.filter((key) => localStorage.getItem(key) !== null);
+  if (old.length === 0) return;
+
+  // This can only happen again if an old copy of the app was left open
+  const isFirstTime = users.list.length === 0;
+  if (!isFirstTime) {
+    const hasOwnData = old.some((key) => !["cfw_macro_insights", "cfw_last_update"].includes(key));
+    const oldAccount = JSON.parse(localStorage.getItem("cfw_account") || "null");
+    const isLinked = oldAccount && findLinkedUser(oldAccount.uid, users.list);
+    if (!hasOwnData || (isLinked && oldAccount.hasChanges === false)) {
+      old.forEach((key) => localStorage.removeItem(key)); // nothing personal, or already online
+      return;
+    }
+    if (isLinked) { // one account cannot belong to two users
+      localStorage.removeItem("cfw_account");
+      old.splice(old.indexOf("cfw_account"), 1);
+    }
+  }
+
+  const user = newUser(isFirstTime ? "My profile" : "Recovered data");
+  try {
+    old.forEach((key) => {
+      const text = localStorage.getItem(key);
+      localStorage.setItem(userKey(user.id, key), text);
+      if (localStorage.getItem(userKey(user.id, key)) !== text) throw new Error("The copy is not the same.");
+    });
+    users.list.push(user);
+    if (isFirstTime) users.activeId = user.id;
+    localStorage.setItem(USERS_KEY, JSON.stringify(users));
+  } catch (error) {
+    old.forEach((key) => localStorage.removeItem(userKey(user.id, key)));
+    throw error;
+  }
+  old.forEach((key) => localStorage.removeItem(key));
+}
+
+// The user whose online account has this id, or undefined
+function findLinkedUser(uid, list) {
+  return list.find((user) => {
+    try {
+      return JSON.parse(localStorage.getItem(userKey(user.id, "cfw_account"))).uid === uid;
+    } catch (error) {
+      return false;
+    }
+  });
+}
+
+function startUsers() {
+  try {
+    const found = readUsers();
+    moveOldData(found);
+    if (found.list.length === 0) found.list.push(newUser("My profile"));
+    if (!found.list.some((user) => user.id === found.activeId)) found.activeId = found.list[0].id;
+    localStorage.setItem(USERS_KEY, JSON.stringify(found));
+    return found;
+  } catch (error) {
+    // The browser refuses to save, or has no space for a copy: keep using the old keys
+    return { activeId: null, list: [] };
+  }
+}
+
+let users = startUsers();
+// This page always works with this user, even if another tab opens a different one
+const activeUser = users.list.find((user) => user.id === users.activeId) ?? null;
+
+// Change the list of users. Reads it again first, because another tab may have changed it.
+function changeUsers(change) {
+  const latest = readUsers();
+  change(latest);
+  localStorage.setItem(USERS_KEY, JSON.stringify(latest));
+  users = latest;
+}
+
 // ---------- Saving and loading ----------
+// These always use the data of the active user.
+
+function storageKey(key) {
+  return activeUser ? userKey(activeUser.id, key) : key;
+}
+
+function readSaved(key) {
+  return localStorage.getItem(storageKey(key));
+}
+
+function writeSaved(key, text) {
+  localStorage.setItem(storageKey(key), text);
+}
+
+function removeSaved(key) {
+  localStorage.removeItem(storageKey(key));
+}
 
 // Read a saved value. If there is nothing (or it is damaged), use the fallback.
 function load(key, fallback) {
   try {
-    const saved = JSON.parse(localStorage.getItem(key));
+    const saved = JSON.parse(readSaved(key));
     return saved === null ? fallback : saved;
   } catch (error) {
     return fallback;
@@ -35,8 +169,8 @@ let afterSave = null;
 
 function save(key, value) {
   const text = JSON.stringify(value);
-  const isNew = localStorage.getItem(key) !== text;
-  localStorage.setItem(key, text);
+  const isNew = readSaved(key) !== text;
+  writeSaved(key, text);
   if (isNew && afterSave) afterSave(key);
 }
 
@@ -277,7 +411,7 @@ const OPPORTUNITIES = [
     what: "You have no contributions logged this month.",
     why: "Money that moves on payday, before you can spend it, is easier to save regularly.",
     how: [
-      "If you already saved this month, log it in the form above.",
+      "If you already saved this month, log it in Accounts.",
       "If not, choose an amount that still leaves room for bills and debt payments.",
       "In your bank's app, schedule an automatic transfer for the day after payday."
     ],
@@ -627,13 +761,111 @@ function showHistory() {
   container.appendChild(makeTable(["Date", "Product", "Amount added", "Previous balance", "Action"], rows));
 }
 
+// ---------- Overview ----------
+
+// What a new user does first. Each step is { text, note, isDone, view, partId }.
+function getFirstSteps() {
+  return [
+    { text: "Fill in your profile", note: "Province, pay, monthly expenses and employer match.", isDone: profile !== null, view: "profile", partId: "profile-form" },
+    { text: "Set your retirement goals", note: "Your age, target amount and inflation rate.", isDone: goals !== null, view: "profile", partId: "goal-form" },
+    { text: "Add your first account", note: "One contribution or balance, or a statement.", isDone: entries.length > 0, view: "accounts", partId: "entry-form" },
+    { text: "Get your recommendation", note: "One best next action each month.", isDone: advice !== null, view: "advice" }
+  ];
+}
+
+function makeFirstSteps(steps) {
+  const card = makeElement("div", undefined, "macro-card first-steps");
+  const doneCount = steps.filter((step) => step.isDone).length;
+  const list = makeElement("ol");
+  const next = steps.find((step) => !step.isDone);
+  steps.forEach((step) => {
+    const item = makeElement("li", undefined, step.isDone ? "done" : "");
+    const text = makeElement("div");
+    text.append(makeElement("strong", `${step.isDone ? "✓ " : ""}${step.text}`), makeElement("p", step.isDone ? "Done" : step.note, "hint"));
+    item.appendChild(text);
+    if (step === next) item.appendChild(makeButton("Start", () => goTo(step.view, step.partId), "small"));
+    list.appendChild(item);
+  });
+  card.append(makeElement("h3", doneCount === 0 ? "Start here" : `Getting started: ${doneCount} of ${steps.length} done`), list);
+  return card;
+}
+
+// Things to look at, in the same order as the advice. Each one is [text, button, view, partId].
+function getAlerts(picture) {
+  if (!picture) return [];
+  const { deficits, essentials, plan, match, highDebts } = picture;
+  const alerts = [];
+  if (deficits.length > 0) alerts.push([`${deficits.length} of the next 36 months are short of money, starting in ${monthLabel(deficits[0].month)}.`, "See cash flow", "cash-flow"]);
+  if (plan.startingCash < essentials) alerts.push([`Your cash covers less than one month of essentials (${money.format(essentials)}).`, "Update accounts", "accounts"]);
+  if (match.missed >= 1) alerts.push([`You are missing ${money.format(match.missed)} a year of employer match.`, "See match", "profile", "profile-summary"]);
+  if (highDebts.length > 0) alerts.push([`${highDebts.length === 1 ? "1 debt has" : `${highDebts.length} debts have`} high interest: ${highDebts.map((debt) => `${debt.label} (${debt.apr}%)`).join(", ")}.`, "See debts", "profile", "debts"]);
+  return alerts;
+}
+
+function showOverview() {
+  const box = byId("overview");
+  byId("overview-title").textContent = activeUser && activeUser.name !== "My profile" ? `Overview for ${activeUser.name}` : "Overview";
+  const picture = getPicture(todayLocal());
+  const steps = getFirstSteps();
+  const parts = [];
+  if (steps.some((step) => !step.isDone)) parts.push(makeFirstSteps(steps));
+
+  if (entries.length > 0 || debts.length > 0 || picture) {
+    const logged = toCents(Object.values(groupByProduct()).reduce((total, list) => total + summariseProduct(list).newest, 0));
+    const owed = toCents(debts.reduce((total, debt) => total + debt.balance, 0));
+    const grid = makeElement("div", undefined, "macro-grid four");
+    [
+      ["Accounts", money.format(logged), entries.length > 0 ? "Latest balances you logged." : "Nothing logged yet."],
+      ["Debts", money.format(owed), debts.length === 0 ? "No debts added." : `${debts.length} ${debts.length === 1 ? "debt" : "debts"}.`],
+      ["Accounts minus debts", money.format(toCents(logged - owed)), "Your home and other property are not included."],
+      ["Left over each month", picture ? wholeDollars.format(Math.floor(Math.min(...picture.months.map((item) => item.net - item.bonus)))) : "—",
+        picture ? "In the tightest of the next 36 months." : "Fill in your profile to see this."]
+    ].forEach(([title, value, note]) => grid.appendChild(makeMacroCard(
+      makeElement("h3", title), makeElement("p", value, "big"), makeElement("p", note, "hint"))));
+    parts.push(grid);
+  }
+
+  const alerts = getAlerts(picture);
+  if (picture) {
+    parts.push(makeElement("h3", "Things to look at"));
+    if (alerts.length === 0) parts.push(makeElement("p", "✅ Nothing urgent in your cash flow, match or debts.", "good"));
+    else {
+      const list = makeElement("ul", undefined, "alerts");
+      alerts.forEach(([text, label, view, partId]) => {
+        const item = makeElement("li");
+        item.append(makeElement("span", `⚠ ${text}`), makeButton(label, () => goTo(view, partId)));
+        list.appendChild(item);
+      });
+      parts.push(list);
+    }
+  }
+
+  if (advice) {
+    const card = makeMacroCard(makeElement("h3", `Your best next action, from ${monthLabel(advice.lastGeneratedMonth)}`),
+      makeElement("p", advice.action, "big"), makeButton("See the full advice", () => goTo("advice")));
+    parts.push(makeElement("h3", "Advice"), card);
+  }
+
+  const actions = makeElement("div", undefined, "macro-buttons");
+  actions.append(
+    makeButton("Add a contribution", () => goTo("accounts", "entry-form"), "secondary"),
+    makeButton("Import a statement", () => goTo("accounts", "import"), "secondary"),
+    makeButton("Add a debt", () => goTo("profile", "debt-form"), "secondary"));
+  parts.push(makeElement("h3", "Quick actions"), actions);
+  box.replaceChildren(...parts);
+}
+
 function showEverything() {
+  // Empty tables would only be clutter for a new user
+  byId("performance-card").hidden = entries.length === 0;
+  byId("peaks-card").hidden = entries.length === 0;
   showOpportunities();
   showPerformance();
   showPeaks();
   showHistory();
   showProfileResults();
   showAdvice();
+  showOverview();
 }
 
 // ---------- Retirement goals form ----------
@@ -662,10 +894,7 @@ byId("goal-form").addEventListener("submit", (event) => {
   save(GOALS_KEY, goals);
 
   byId("goal-message").textContent = "Goals saved.";
-  showOpportunities(); // the inflation rate may have changed
-  showPerformance();
-  showProfileResults();
-  showAdvice(); // advice needs saved goals
+  showEverything(); // the inflation rate may have changed, and advice needs saved goals
 });
 
 // ---------- Contribution form ----------
@@ -3340,7 +3569,7 @@ new ResizeObserver(() => {
   const width = byId("sim-chart").clientWidth;
   if (width === chartWidth) return;
   chartWidth = width;
-  drawChart();
+  requestAnimationFrame(drawChart); // after the browser has finished measuring
 }).observe(byId("sim-chart"));
 
 // ---------- Profile, debts and 3-year cash flow ----------
@@ -3448,6 +3677,7 @@ function fillProfileForm() {
   if (!profile) {
     byId("profile-form").reset();
     byId("p-bonus-month").value = 12;
+    byId("p-province").value = activeUser?.province ?? ""; // typed when the user was created
     showMatchFields();
     return;
   }
@@ -3718,7 +3948,8 @@ function periodLabel(group, index) {
 function showCashFlow(picture) {
   const box = byId("cash-flow");
   if (!picture) {
-    box.replaceChildren(makeElement("p", "Save your profile above to see your next 36 months.", "hint"));
+    box.replaceChildren(makeElement("p", "Save your profile first. Then you will see your income, spending, debts and savings for the next 36 months.", "hint"),
+      makeButton("Go to your profile", () => goTo("profile", "profile-form"), ""));
     return;
   }
   const { months, deficits, plan } = picture;
@@ -3876,6 +4107,15 @@ function firstOfNextMonth(monthText) {
 // "YYYY-MM" text can be compared directly: later months are "larger"
 function canGenerateAdvice(savedAdvice, today) {
   return savedAdvice === null || today.slice(0, 7) > savedAdvice.lastGeneratedMonth;
+}
+
+// The owner asked for one extra recommendation in this month only. After it, or in
+// any other month, the normal limit applies.
+const ADVICE_REFRESH_MONTH = "2026-12";
+
+function canRefreshAdvice(savedAdvice, today) {
+  return savedAdvice !== null && !savedAdvice.wasRefreshed &&
+    today.slice(0, 7) === ADVICE_REFRESH_MONTH && savedAdvice.lastGeneratedMonth === ADVICE_REFRESH_MONTH;
 }
 
 // ----- Reading the numbers -----
@@ -4473,12 +4713,16 @@ let advice = loadAdvice();
 function generateAdvice() {
   const today = todayLocal();
   advice = loadAdvice(); // another tab may have made one already
-  if (canGenerateAdvice(advice, today) && entries.length > 0 && goals && profile) {
-    const newAdvice = chooseAdvice(getAdviceInfo(today), advice, today);
+  const isRefresh = canRefreshAdvice(advice, today);
+  if ((canGenerateAdvice(advice, today) || isRefresh) && entries.length > 0 && goals && profile) {
+    // A refresh replaces this month's advice, so that one does not count as "last time"
+    const newAdvice = chooseAdvice(getAdviceInfo(today), isRefresh ? null : advice, today);
+    if (isRefresh) newAdvice.wasRefreshed = true;
     save(ADVICE_KEY, newAdvice);
     advice = newAdvice;
   }
   showAdvice();
+  showOverview();
   const card = byId("advice").querySelector(".advice-card");
   if (card) card.focus();
 }
@@ -4506,7 +4750,8 @@ function makeAdviceCard() {
 }
 
 function showAdvice() {
-  const isUnlocked = canGenerateAdvice(advice, todayLocal());
+  const isRefresh = canRefreshAdvice(advice, todayLocal());
+  const isUnlocked = canGenerateAdvice(advice, todayLocal()) || isRefresh;
   const isReady = entries.length > 0 && goals !== null && profile !== null;
 
   let status = "You can get one new recommendation each calendar month.";
@@ -4514,9 +4759,10 @@ function showAdvice() {
   else if (!isReady) {
     const missing = [!goals && "save your retirement goals", !profile && "save your profile", entries.length === 0 && "add at least one entry"].filter(Boolean);
     status = `To get a recommendation, first ${new Intl.ListFormat("en-CA").format(missing)}.`;
-  } else if (advice) status = "A new recommendation is available. The one below is from an earlier month.";
+  } else if (isRefresh) status = "You can refresh this month's recommendation once. Save your latest profile, debts and entries first: the one below will be replaced.";
+  else if (advice) status = "A new recommendation is available. The one below is from an earlier month.";
 
-  const button = makeButton("Generate Recommendation", generateAdvice, "");
+  const button = makeButton(isRefresh ? "Refresh with my latest data" : "Generate Recommendation", generateAdvice, "");
   button.disabled = !isUnlocked || !isReady;
   byId("advice").replaceChildren(button, makeElement("p", status, "message"), ...(advice ? [makeAdviceCard()] : []));
 }
@@ -4596,7 +4842,7 @@ byId("backup-save").addEventListener("click", async () => {
   const isGiven = await giveFile(`finance-wizard-backup-${todayLocal()}.json`,
     makeBackup(data));
   byId("backup-message").textContent = isGiven
-    ? "Backup created. It contains your financial data, so keep it private."
+    ? "Backup created for this user. It contains your financial data, so keep it private."
     : "Backup cancelled.";
 });
 
@@ -4631,7 +4877,7 @@ byId("backup-file").addEventListener("change", async () => {
     showProblems(message, "Nothing was restored:", result.problems);
     return;
   }
-  if (!window.confirm("Replace everything saved in this browser with this backup? This cannot be undone.")) return;
+  if (!window.confirm(`Replace everything saved for ${activeUser ? `"${activeUser.name}"` : "you"} with this backup? This cannot be undone.`)) return;
 
   try {
     replaceSavedData(result.data);
@@ -4668,7 +4914,7 @@ function saveAccount() {
   showAccount();
 }
 
-// Everything saved in this browser, as { key: value }
+// Everything saved for the active user, as { key: value }
 function collectData() {
   const data = {};
   BACKUP_KEYS.forEach((key) => {
@@ -4683,16 +4929,16 @@ function hasLocalData() {
   return Boolean(data[ENTRIES_KEY]?.length || data[GOALS_KEY] || data[LEDGER_KEY] || data[PROFILE_KEY] || data[DEBTS_KEY]?.length);
 }
 
-// Replace what is saved in this browser. If the browser runs out of space, nothing changes.
+// Replace what is saved for the active user. If the browser runs out of space, nothing changes.
 function replaceSavedData(data) {
-  const before = BACKUP_KEYS.map((key) => [key, localStorage.getItem(key)]);
+  const before = BACKUP_KEYS.map((key) => [key, readSaved(key)]);
   try {
     BACKUP_KEYS.forEach((key) => {
-      if (key in data) localStorage.setItem(key, JSON.stringify(data[key]));
-      else localStorage.removeItem(key);
+      if (key in data) writeSaved(key, JSON.stringify(data[key]));
+      else removeSaved(key);
     });
   } catch (error) {
-    before.forEach(([key, text]) => (text === null ? localStorage.removeItem(key) : localStorage.setItem(key, text)));
+    before.forEach(([key, text]) => (text === null ? removeSaved(key) : writeSaved(key, text)));
     throw new Error("This browser has no space left. Your data was not changed.");
   }
 }
@@ -4802,20 +5048,18 @@ function askChoice(title, text, options) {
   });
 }
 
+// Signing in is optional. Without it, the data stays on this device.
 function showAccount(problem) {
   if (!hasAccounts) return;
   const isSignedIn = Boolean(account && !account.needsSignIn);
-  document.body.classList.toggle("signed-out", !isSignedIn);
-  byId("sign-in").hidden = isSignedIn;
-  byId("account-bar").hidden = !isSignedIn;
-  if (account && account.needsSignIn && !byId("sign-in-email").value) {
-    byId("sign-in-email").value = account.email;
-    byId("sign-in-message").textContent = "Please sign in again. Your data on this device is safe.";
-  }
-  if (!isSignedIn) return;
-  byId("account-email").textContent = account.email;
+  byId("account-bar").hidden = false;
+  byId("sign-in-open").hidden = isSignedIn;
+  byId("sign-out").hidden = !isSignedIn;
+  byId("account-email").textContent = account ? account.email : "";
   let status = "Saved online";
-  if (isSending) status = "Saving online…";
+  if (!account) status = "Saved on this device only";
+  else if (account.needsSignIn) status = "⚠ Sign in again to save online. Your data on this device is safe.";
+  else if (isSending) status = "Saving online…";
   else if (problem && problem.code !== "OFFLINE") status = `⚠ ${problem.message}`;
   else if (account.hasChanges) status = "⚠ Not saved online yet";
   else if (problem) status = "Offline";
@@ -4827,11 +5071,11 @@ async function signIn(email, password) {
   const online = await cloudLoad(newSession); // also proves that this email is approved
 
   if (account && account.uid !== newSession.uid) {
-    if (account.hasChanges) {
-      throw new Error(`This browser has data of ${account.email} that is not saved online yet. They need to sign in first.`);
-    }
-    replaceSavedData({}); // that copy is already in the other person's account
-    account = null;
+    throw new Error(`This user is linked to ${account.email}. To use another email, create another user first.`);
+  }
+  const linked = findLinkedUser(newSession.uid, readUsers().list);
+  if (linked && activeUser && linked.id !== activeUser.id) {
+    throw new Error(`This email already belongs to the user "${linked.name}" on this device. Open that user instead.`);
   }
 
   if (account) { // the same person, signing in again
@@ -4846,9 +5090,9 @@ async function signIn(email, password) {
   let useLocal = false;
   if (hasLocalData()) {
     const options = [["add", "Put it in my account"], ["skip", "Do not use it"], ["cancel", "Cancel"]];
-    const choice = await askChoice("This browser already has data", online.text === null
-      ? "Do you want to put it in your account? If you do not use it, it is removed from this browser."
-      : "Your account also has data. If you put this browser's data in your account, it replaces the account's data. If you do not use it, it is removed from this browser.",
+    const choice = await askChoice("This user already has data on this device", online.text === null
+      ? "Do you want to put it in your account? If you do not use it, it is removed from this device."
+      : "Your account also has data. If you put this device's data in your account, it replaces the account's data. If you do not use it, it is removed from this device.",
     online.text === null ? options : [options[1], options[0], options[2]]);
     if (choice === "cancel") throw new Error("Sign-in cancelled. Nothing was changed.");
     useLocal = choice === "add";
@@ -4864,13 +5108,16 @@ async function signIn(email, password) {
     } catch (error) {
       session = null;
       account = null;
-      localStorage.removeItem(ACCOUNT_KEY);
+      removeSaved(ACCOUNT_KEY);
       throw error;
     }
   }
 }
 
 async function signOut() {
+  const choice = await askChoice("Sign out", "Your data stays in your online account. What should happen to the copy on this device?",
+    [["remove", "Remove it from this device"], ["keep", "Keep it on this device"], ["cancel", "Cancel"]]);
+  if (choice === "cancel") return;
   if (account.hasChanges) await sendChanges();
   if (account.hasChanges || isSending) {
     window.alert("Your latest changes are not saved online yet, so you are still signed in. Check your internet connection and try again.");
@@ -4879,7 +5126,8 @@ async function signOut() {
   clearTimeout(sendTimer);
   session = null;
   account = null;
-  [...BACKUP_KEYS, ACCOUNT_KEY, LAST_UPDATE_KEY, `${LEDGER_KEY}_damaged`].forEach((key) => localStorage.removeItem(key));
+  if (choice === "remove") USER_DATA_KEYS.forEach(removeSaved);
+  else removeSaved(ACCOUNT_KEY);
   location.reload();
 }
 
@@ -4896,7 +5144,7 @@ async function startAccounts() {
       await signIn(byId("sign-in-email").value.trim(), byId("sign-in-password").value);
       byId("sign-in-form").reset();
       message.textContent = "";
-      window.scrollTo(0, 0);
+      byId("sign-in").close();
     } catch (error) {
       message.textContent = `⚠ ${error.message}`;
       byId("sign-in-password").value = "";
@@ -4926,6 +5174,12 @@ async function startAccounts() {
     message.textContent = "If this email is approved, you will get a link to choose your password. Check your spam folder too.";
   });
 
+  byId("sign-in-open").addEventListener("click", () => {
+    if (account) byId("sign-in-email").value = account.email;
+    byId("sign-in-message").textContent = "";
+    byId("sign-in").showModal();
+  });
+  byId("sign-in-cancel").addEventListener("click", () => byId("sign-in").close());
   byId("sign-out").addEventListener("click", signOut);
   window.addEventListener("online", () => getChanges().catch(() => {}));
 
@@ -4940,14 +5194,14 @@ async function startAccounts() {
 
   // Another tab of this browser changed something: use it here too
   window.addEventListener("storage", (event) => {
-    if (event.key === ACCOUNT_KEY) {
+    if (event.key === storageKey(ACCOUNT_KEY)) {
       const other = load(ACCOUNT_KEY, null);
-      if (!other || !account || other.uid !== account.uid) location.reload();
+      if (!other || !account || other.uid !== account.uid) location.reload(); // signed in or out there
       else {
         account = other;
         showAccount();
       }
-    } else if (BACKUP_KEYS.includes(event.key) && account) {
+    } else if (BACKUP_KEYS.some((key) => event.key === storageKey(key))) {
       try {
         readAllSavedData();
         showEverything();
@@ -4964,6 +5218,172 @@ async function startAccounts() {
   await getChanges().catch(() => {}); // the message is already on screen
 }
 
+// ---------- Creating and switching users ----------
+
+// Open another user. The page starts again, so nothing of this user stays on screen.
+async function openUser(id) {
+  if (account && account.hasChanges) { // try to finish saving online, but do not wait long
+    await Promise.race([sendChanges(), new Promise((resolve) => setTimeout(resolve, 3000))]);
+  }
+  changeUsers((latest) => { latest.activeId = id; });
+  location.hash = "#/overview";
+  location.reload();
+}
+
+function showUsers() {
+  const list = activeUser ? users.list : [{ id: "", name: "This browser" }];
+  byId("user-select").replaceChildren(...list.map((user) => new Option(user.name, user.id)));
+  byId("user-select").value = activeUser ? activeUser.id : "";
+
+  const rows = users.list.map((user) => {
+    const isActive = user.id === activeUser.id;
+    const buttons = makeElement("div", undefined, "row-buttons");
+    const actions = [["Rename", () => startUserForm(user)], ["Delete", () => deleteUser(user), "delete"]];
+    if (!isActive) actions.unshift(["Open", () => openUser(user.id)]);
+    actions.forEach(([text, onClick, className]) => {
+      const button = makeButton(text, onClick, className);
+      button.setAttribute("aria-label", `${text} ${user.name}`);
+      buttons.appendChild(button);
+    });
+    const name = makeElement("div", user.name);
+    if (isActive) name.append(" ", makeElement("span", "Active", "tag"));
+    return { cells: [name, buttons] };
+  });
+  byId("users-list").replaceChildren(makeTable(["Name", ""], rows));
+}
+
+let editingUserId = null; // the user being renamed, or null when creating one
+
+function startUserForm(user = null) {
+  editingUserId = user ? user.id : null;
+  byId("user-form").reset();
+  byId("user-message").textContent = "";
+  byId("user-title").textContent = user ? "Rename user" : "Create a user";
+  byId("user-submit").textContent = user ? "Save name" : "Create user";
+  byId("user-extra").hidden = Boolean(user);
+  if (user) byId("user-name").value = user.name;
+  byId("user-dialog").showModal();
+}
+
+byId("user-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const message = byId("user-message");
+  const name = byId("user-name").value.trim();
+  const isTaken = readUsers().list.some((user) => user.id !== editingUserId && user.name.toLowerCase() === name.toLowerCase());
+  if (!name || isTaken) {
+    message.textContent = name ? "There is already a user with this name." : "Please type a name.";
+    return;
+  }
+  if (!activeUser) {
+    message.textContent = "This browser has no space left or does not let the app save, so users cannot be created here.";
+    return;
+  }
+
+  try {
+    if (editingUserId) {
+      const id = editingUserId;
+      changeUsers((latest) => latest.list.filter((user) => user.id === id).forEach((user) => { user.name = name; }));
+      activeUser.name = users.list.find((user) => user.id === activeUser.id)?.name ?? activeUser.name;
+      showUsers();
+      showOverview();
+      byId("user-dialog").close();
+      return;
+    }
+    const target = byId("user-target").value;
+    const user = newUser(name, byId("user-province").value || null, target === "" ? null : Number(target));
+    changeUsers((latest) => latest.list.push(user));
+    openUser(user.id);
+  } catch (error) {
+    message.textContent = "This browser has no space left, so nothing was changed.";
+  }
+});
+
+function deleteUser(user) {
+  let saved = null;
+  try {
+    saved = JSON.parse(localStorage.getItem(userKey(user.id, ACCOUNT_KEY)));
+  } catch (error) {
+    // No online account
+  }
+  let online = "There is no online copy, so back up first if you may need it.";
+  if (saved) online = saved.hasChanges
+    ? `⚠ Some changes are not in the online account of ${saved.email} yet, and would be lost.`
+    : `The copy in the online account of ${saved.email} is not deleted.`;
+  if (!window.confirm(`Delete "${user.name}" and all their data on this device? ${online} This cannot be undone.`)) return;
+
+  const isActive = user.id === activeUser.id;
+  if (isActive) { // nothing may be saved for this user any more
+    clearTimeout(sendTimer);
+    afterSave = null;
+  }
+  changeUsers((latest) => {
+    latest.list = latest.list.filter((other) => other.id !== user.id);
+    if (latest.activeId === user.id) latest.activeId = latest.list[0]?.id ?? null;
+  });
+  USER_DATA_KEYS.forEach((key) => localStorage.removeItem(userKey(user.id, key)));
+  if (isActive) {
+    location.hash = "#/overview";
+    location.reload();
+  } else showUsers();
+}
+
+[...byId("p-province").options].forEach((option) => byId("user-province").add(new Option(option.text, option.value)));
+byId("user-select").addEventListener("change", () => openUser(byId("user-select").value));
+byId("user-create").addEventListener("click", () => startUserForm());
+byId("users-create").addEventListener("click", () => startUserForm());
+byId("users-open").addEventListener("click", () => byId("users-dialog").showModal());
+byId("users-close").addEventListener("click", () => byId("users-dialog").close());
+byId("user-cancel").addEventListener("click", () => byId("user-dialog").close());
+
+// Another tab created, renamed or deleted a user
+window.addEventListener("storage", (event) => {
+  if (event.key !== USERS_KEY || !activeUser) return;
+  const latest = readUsers();
+  if (!latest.list.some((user) => user.id === activeUser.id)) {
+    afterSave = null;
+    location.reload();
+    return;
+  }
+  users = latest;
+  activeUser.name = users.list.find((user) => user.id === activeUser.id).name;
+  showUsers();
+  showOverview();
+});
+
+// ---------- Menu ----------
+//
+// One view is shown at a time. The address ends in "#/name", so Back works.
+
+const VIEWS = ["overview", "profile", "accounts", "cash-flow", "advice", "tools"];
+let currentView = null;
+
+function showView() {
+  const asked = location.hash.replace("#/", "");
+  const view = VIEWS.includes(asked) ? asked : "overview";
+  if (view === currentView) return;
+  currentView = view;
+  VIEWS.forEach((name) => { byId(`view-${name}`).hidden = name !== view; });
+  document.querySelectorAll("#menu a").forEach((link) => {
+    if (link.hash === `#/${view}`) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  });
+  window.scrollTo(0, 0);
+}
+
+// Open a view and, if asked, go to one part of it
+function goTo(view, partId) {
+  location.hash = `#/${view}`;
+  showView();
+  if (!partId) return;
+  const part = byId(partId);
+  if (part instanceof HTMLDetailsElement) part.open = true;
+  part.scrollIntoView();
+  const field = part.querySelector("input, select, textarea");
+  if (field) field.focus({ preventScroll: true });
+}
+
+window.addEventListener("hashchange", showView);
+
 // ---------- Update button ----------
 //
 // Reads the saved data again, runs every calculation and redraws every result.
@@ -4974,7 +5394,7 @@ let isUpdating = false;
 
 // Every part of the page that shows results
 const RESULT_IDS = [
-  "advice", "pace-hint", "profile-summary", "debt-list", "cash-flow", "opportunities", "tax-facts-note", "performance", "peaks", "history", "macro-heading", "macro-content",
+  "overview", "advice", "pace-hint", "profile-summary", "debt-list", "cash-flow", "opportunities", "tax-facts-note", "performance", "peaks", "history", "macro-heading", "macro-content",
   "ledger-tables", "sim-account", "sim-product", "sim-summary", "sim-chart", "sim-table", "sim-notes",
   "sim-problems", "sim-scenarios", "compare-a", "compare-b", "compare-result"
 ];
@@ -4996,7 +5416,7 @@ function rememberResults() {
 
 // Read one saved key again, and stop with a clear message if it is damaged
 function readSavedAgain(key, name, current) {
-  const text = localStorage.getItem(key);
+  const text = readSaved(key);
   if (text === null) return current; // never saved
   let value;
   try {
@@ -5011,7 +5431,7 @@ function readSavedAgain(key, name, current) {
 }
 
 function readAllSavedData() {
-  if (entries.length > 0 && localStorage.getItem(ENTRIES_KEY) === null) {
+  if (entries.length > 0 && readSaved(ENTRIES_KEY) === null) {
     throw new Error("Your saved entries are missing from this browser.");
   }
   entries = readSavedAgain(ENTRIES_KEY, "entries", entries) ?? [];
@@ -5097,11 +5517,13 @@ byId("flame-hint").textContent =
 function fillGoalsForm() {
   byId("current-age").value = goals ? goals.currentAge : "";
   byId("retirement-age").value = goals ? goals.retirementAge : "";
-  byId("target-amount").value = goals ? goals.targetAmount : "";
+  byId("target-amount").value = goals ? goals.targetAmount : activeUser?.targetAmount ?? "";
   byId("inflation-rate").value = goals ? goals.inflationRate : "";
 }
 fillGoalsForm();
 fillProfileForm();
 
+showUsers();
 showEverything();
+showView();
 startAccounts().then(fetchInsights);

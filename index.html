@@ -20,12 +20,31 @@
 <body>
   <header>
     <h1>Canadian Finance Wizard</h1>
-    <p>Log your savings and investments, and see how they are doing. All amounts are in CAD.</p>
+    <p>Plan your savings, debts and cash flow. All amounts are in CAD.</p>
   </header>
 
-  <!-- Runs every calculation again. Stays visible while scrolling. -->
-  <div class="update-bar">
-    <button type="button" id="update-button"><span class="spinner" aria-hidden="true"></span><span id="update-label">Update</span></button>
+  <!-- Users, Update and the menu. Stays visible while scrolling. -->
+  <div class="top-bar">
+    <div class="controls">
+      <label class="user-switch"><span>User</span>
+        <select id="user-select"></select>
+      </label>
+      <button type="button" id="user-create" class="small">+ Create User</button>
+      <button type="button" id="users-open" class="secondary small">Manage</button>
+      <button type="button" id="update-button" class="secondary small" title="Update every result"><span class="spinner" aria-hidden="true"></span><span id="update-label">Update</span></button>
+    </div>
+    <nav id="menu" aria-label="Main menu">
+      <a href="#/overview">Overview</a>
+      <a href="#/profile">Profile</a>
+      <a href="#/accounts">Accounts</a>
+      <a href="#/cash-flow">Cash Flow</a>
+      <a href="#/advice">Advice</a>
+      <a href="#/tools">Tools</a>
+    </nav>
+  </div>
+
+  <!-- When the results were updated, and where the data is saved -->
+  <div class="status-bar">
     <div>
       <div id="update-time"></div>
       <div id="update-message" class="message" role="status"></div>
@@ -35,13 +54,499 @@
         <div id="account-email"></div>
         <div id="account-status" class="message" role="status"></div>
       </div>
+      <button type="button" id="sign-in-open" class="secondary small">Save online</button>
       <button type="button" id="sign-out" class="secondary small">Sign out</button>
     </div>
   </div>
 
-  <!-- Shown on the website until someone signs in -->
-  <section id="sign-in" class="sign-in" hidden>
-    <h2>Sign in</h2>
+  <!-- The menu shows one of these views at a time -->
+  <main>
+    <!-- OVERVIEW: Where you stand, and what to do next -->
+    <div class="view" id="view-overview" hidden>
+      <section class="card wide first">
+        <h2 id="overview-title">Overview</h2>
+        <div id="overview"></div>
+      </section>
+    </div>
+
+    <!-- PROFILE: Income, employer match, debts and goals -->
+    <div class="view" id="view-profile" hidden>
+      <!-- Income, employer match, plans and debts. Used by the cash flow and the advice. -->
+      <section class="card wide first">
+        <h2>Profile &amp; Benefits</h2>
+        <p class="hint">
+          Used for your cash flow and advice. It is saved in this browser, and in your own account if you are signed in.
+        </p>
+        <form id="profile-form" novalidate>
+          <h3>Income and living costs</h3>
+          <div class="sim-fields">
+            <label>Province or territory
+              <select id="p-province"></select>
+            </label>
+            <label>Yearly pay before tax ($)
+              <input type="number" id="p-gross" min="0" step="any">
+              <small>Needed for your tax rate and for a match based on salary.</small>
+            </label>
+            <label>You are paid
+              <select id="p-frequency">
+                <option value="52">Every week</option>
+                <option value="26" selected>Every two weeks</option>
+                <option value="24">Twice a month</option>
+                <option value="12">Every month</option>
+              </select>
+            </label>
+            <label>Monthly take-home pay ($, optional)
+              <input type="number" id="p-net" min="0" step="any">
+              <small>More accurate than our estimate, if you know it.</small>
+            </label>
+            <label>Monthly living expenses ($)
+              <input type="number" id="p-expenses" min="0" step="any">
+              <small>Housing, food, transport, insurance. Leave out debt payments.</small>
+            </label>
+            <label>Expected raise (% a year)
+              <input type="number" id="p-raise" value="0" step="any">
+            </label>
+            <label>Yearly bonus after tax ($)
+              <input type="number" id="p-bonus" value="0" min="0" step="any">
+            </label>
+            <label>Bonus month
+              <select id="p-bonus-month"></select>
+            </label>
+          </div>
+
+          <h3>Employer match</h3>
+          <label class="check"><input type="checkbox" id="p-match">My employer matches RRSP, DPSP or pension contributions</label>
+          <div id="match-fields" class="sim-fields" hidden>
+            <label>Employer adds (% of what you put in)
+              <input type="number" id="p-match-rate" min="0" step="any">
+              <small>100 means dollar for dollar.</small>
+            </label>
+            <label>Up to (% of your salary)
+              <input type="number" id="p-match-limit" min="0" step="any">
+            </label>
+            <label>Most the employer adds ($ a year)
+              <input type="number" id="p-match-cap" min="0" step="any">
+              <small>Fill in this limit, the one before, or both.</small>
+            </label>
+            <label>You put in now
+              <input type="number" id="p-yours" min="0" step="any">
+            </label>
+            <label>Your amount is
+              <select id="p-yours-unit">
+                <option value="percent">% of salary</option>
+                <option value="amount">$ a month</option>
+              </select>
+            </label>
+            <label class="check"><input type="checkbox" id="p-deducted" checked>The take-home pay I typed already has this taken off</label>
+          </div>
+
+          <h3>Planned monthly contributions</h3>
+          <p class="hint" id="pace-hint"></p>
+          <div class="sim-fields">
+            <label>FHSA ($)<input type="number" id="p-plan-fhsa" value="0" min="0" step="any"></label>
+            <label>TFSA ($)<input type="number" id="p-plan-tfsa" value="0" min="0" step="any"></label>
+            <label>RRSP ($, outside work)<input type="number" id="p-plan-rrsp" value="0" min="0" step="any"></label>
+            <label>Savings or GIC ($)<input type="number" id="p-plan-savings" value="0" min="0" step="any"></label>
+          </div>
+
+          <h3>Assumptions</h3>
+          <div class="sim-fields">
+            <label>Expected return (% a year, after fees)
+              <input type="number" id="p-return" value="5" step="any">
+            </label>
+            <label>High-interest debt starts at (% APR)
+              <input type="number" id="p-high" value="7" min="0" step="any">
+            </label>
+          </div>
+          <button type="submit">Save profile</button>
+          <div class="message" id="profile-message" role="status"></div>
+        </form>
+        <div id="profile-summary"></div>
+
+        <h2 id="debts" class="sub">Debts</h2>
+        <div id="debt-list"></div>
+        <form id="debt-form">
+          <h4 id="debt-title">Add a debt</h4>
+          <div class="sim-fields">
+            <label>Label
+              <input type="text" id="debt-label" maxlength="40" list="debt-names" required>
+            </label>
+            <label>Balance ($)
+              <input type="number" id="debt-balance" min="0" max="1000000000" step="0.01" required>
+            </label>
+            <label>Interest rate (% APR)
+              <input type="number" id="debt-apr" min="0" max="100" step="any" required>
+            </label>
+            <label>Minimum monthly payment ($)
+              <input type="number" id="debt-payment" min="0" max="10000000" step="0.01" required>
+            </label>
+          </div>
+          <datalist id="debt-names">
+            <option value="Credit card"></option>
+            <option value="Car loan"></option>
+            <option value="Line of credit"></option>
+            <option value="Student loan"></option>
+          </datalist>
+          <div class="macro-buttons">
+            <button type="submit" id="debt-submit">Add debt</button>
+            <button type="button" id="debt-cancel" class="secondary" hidden>Cancel</button>
+          </div>
+          <p class="message" id="debt-message" role="status"></p>
+        </form>
+      </section>
+
+      <!-- Retirement profile and goals -->
+      <section class="card full">
+        <h2>Retirement goals</h2>
+        <form id="goal-form">
+          <div class="sim-fields">
+          <label>Current age
+            <input type="number" id="current-age" min="16" max="100" step="1" required>
+          </label>
+          <label>Target retirement age
+            <input type="number" id="retirement-age" min="17" max="110" step="1" required>
+          </label>
+          <label>Target retirement amount ($)
+            <input type="number" id="target-amount" min="1" step="0.01" required>
+          </label>
+          <label>Annual inflation rate (%)
+            <input type="number" id="inflation-rate" min="-10" max="50" step="0.01" required>
+            <small>Enter the latest CPI rate from Statistics Canada or the Bank of Canada.</small>
+          </label>
+          </div>
+          <button type="submit">Save goals</button>
+          <p class="message" id="goal-message" role="status"></p>
+        </form>
+      </section>
+    </div>
+
+    <!-- ACCOUNTS: Contributions, balances and how they are doing -->
+    <div class="view" id="view-accounts" hidden>
+      <!-- New contribution -->
+      <section class="card full">
+        <h2 id="entry-title">Add a contribution</h2>
+        <form id="entry-form">
+          <div class="sim-fields">
+          <label>Date
+            <input type="date" id="entry-date" min="1950-01-01" required>
+          </label>
+          <label>Product
+            <select id="entry-product" required>
+              <option value="Chequing">Chequing</option>
+              <option value="Savings">Savings</option>
+              <option value="RRSP">RRSP</option>
+              <option value="TFSA">TFSA</option>
+              <option value="FHSA">FHSA</option>
+              <option value="GIC">GIC</option>
+              <option value="custom">Other (custom label)</option>
+            </select>
+          </label>
+          <label id="custom-label" hidden>Custom label
+            <input type="text" id="custom-product" maxlength="40">
+          </label>
+          <label>Amount added ($)
+            <input type="number" id="entry-amount" min="0.01" step="0.01" required>
+            <small id="amount-hint" hidden>A negative amount is a withdrawal. 0 means a balance with no contribution.</small>
+          </label>
+          <label>Previous balance ($, optional)
+            <input type="number" id="entry-balance" min="0" step="0.01">
+            <small>What the account was worth just <em>before</em> this contribution. This is how growth is measured.</small>
+          </label>
+          </div>
+          <div class="macro-buttons">
+            <button type="submit" id="entry-submit">Add entry</button>
+            <button type="button" id="entry-cancel" class="secondary" hidden>Cancel</button>
+          </div>
+          <p class="message" id="entry-message" role="status"></p>
+        </form>
+      </section>
+
+      <!-- Import a statement or screenshot -->
+      <section class="card">
+        <details class="macro" id="import">
+        <summary><h2>Import a statement or screenshot</h2></summary>
+        <p class="hint">Your files and pictures are read on this device and are never sent anywhere. You check everything before it is saved.</p>
+        <form id="import-form">
+          <label>Screenshot, PDF or CSV statement
+            <input type="file" id="import-file" accept=".csv,.txt,.pdf,.xls,.xlsx,image/*">
+          </label>
+          <label>Or paste text
+            <textarea id="import-text" rows="5"></textarea>
+            <small>
+              You can write it in your own words: "Deposited $500 in my TFSA on Dec 1, 2026".
+              You can also paste cells from Excel, or text copied from a picture.
+            </small>
+          </label>
+          <button type="submit">Read text</button>
+          <p class="message" id="import-message" role="status"></p>
+        </form>
+
+        <!-- Filled in by app.js once something has been read -->
+        <form id="review-form" hidden>
+          <h3>Check before saving</h3>
+          <p class="hint">
+            Money out has a minus sign. An amount of 0 records only a balance.
+            Keep withdrawals ticked, or that spending will look like a loss.
+          </p>
+          <label>Product for all rows
+            <input type="text" id="import-product" list="product-names" maxlength="40">
+          </label>
+          <datalist id="product-names"></datalist>
+          <div id="review-rows"></div>
+          <p class="message" id="review-message" role="status"></p>
+          <button type="submit">Save ticked rows</button>
+          <button type="button" id="import-cancel" class="secondary">Cancel</button>
+        </form>
+        </details>
+      </section>
+
+      <!-- History, newest first -->
+      <section class="card wide">
+        <h2>History</h2>
+        <p class="hint" id="flame-hint"></p>
+        <div id="history"></div>
+      </section>
+
+      <!-- Performance compared with inflation -->
+      <section class="card wide" id="performance-card">
+        <h2>Performance vs. inflation</h2>
+        <div id="performance"></div>
+      </section>
+
+      <!-- Best periods -->
+      <section class="card wide" id="peaks-card">
+        <h2>Peak saving and investing periods</h2>
+        <div id="peaks" class="peaks"></div>
+      </section>
+    </div>
+
+    <!-- CASH-FLOW: The next 36 months -->
+    <div class="view" id="view-cash-flow" hidden>
+      <!-- The next 36 months -->
+      <section class="card wide first">
+        <h2>3-Year Cash Flow</h2>
+        <div id="cash-flow"></div>
+      </section>
+    </div>
+
+    <!-- ADVICE: The best next action, and ideas for this month, quarter and year -->
+    <div class="view" id="view-advice" hidden>
+      <!-- One best next action, at most once per calendar month -->
+      <section class="card wide first">
+        <h2>Personalized Advice</h2>
+        <p class="hint">
+          One best next action, chosen by fixed rules from your profile, debts, cash flow, entries and goals.
+          It is educational information, not licensed financial, tax or legal advice.
+        </p>
+        <div id="advice"></div>
+        <div class="macro-buttons">
+          <button type="button" id="snapshot-export" class="secondary small">Export JSON for Claude skills</button>
+        </div>
+        <p class="message" id="snapshot-message" role="status"></p>
+      </section>
+
+      <!-- Ideas for this month, quarter and year -->
+      <section class="card wide">
+        <h2>Opportunities</h2>
+        <p class="hint">
+          General education based on your entries, not personalized financial, tax or legal advice.
+          Check the details for your own situation before you act.
+        </p>
+        <p class="hint" id="tax-facts-note"></p>
+        <div id="opportunities"></div>
+      </section>
+    </div>
+
+    <!-- TOOLS: Simulator, economic news, TFSA guide and backup -->
+    <div class="view" id="view-tools" hidden>
+      <!-- Accounts, products and savings simulations. The math is in simulator.js. -->
+      <section class="card wide first">
+        <details class="macro" open>
+          <summary><h2>Simulator &amp; Ledger</h2></summary>
+          <div class="macro-bar">
+            <div class="pills">
+              <button type="button" id="tab-simulator" aria-pressed="true">PV / FV Simulator</button>
+              <button type="button" id="tab-accounts" aria-pressed="false">Accounts &amp; Products</button>
+            </div>
+            <div class="macro-buttons">
+              <button type="button" id="ledger-sample" class="small">Load Sample Data</button>
+              <button type="button" id="ledger-remove-sample" class="secondary small">Remove sample data</button>
+              <button type="button" id="rules-open" class="secondary small">Tax Rules</button>
+              <button type="button" id="ledger-import" class="secondary small">Import store.json / Scenario JSON</button>
+              <button type="button" id="ledger-export" class="secondary small">Export store.json</button>
+            </div>
+          </div>
+          <p class="message" id="ledger-message" role="status"></p>
+
+          <div id="panel-simulator">
+            <form id="sim-form" class="sim-fields" novalidate>
+              <label>Account
+                <select id="sim-account"></select>
+                <small id="sim-account-hint"></small>
+              </label>
+              <label id="sim-type-label">Account type
+                <select id="sim-type"></select>
+              </label>
+              <label id="sim-room-label">Carryforward room ($)
+                <input type="number" id="sim-room" value="0" min="0" step="any">
+                <small>Unused room from earlier years, without the first year's new room.</small>
+              </label>
+              <label>Product
+                <select id="sim-product"></select>
+              </label>
+              <label>MER (%)
+                <input type="number" id="sim-mer" value="0.2" min="0" max="20" step="any">
+              </label>
+              <label>Starting balance, PV ($)
+                <input type="number" id="sim-pv" value="10000" min="0" max="1000000000" step="any">
+              </label>
+              <label>Monthly contribution, PMT ($)
+                <input type="number" id="sim-pmt" value="500" min="0" max="10000000" step="any">
+              </label>
+              <label>Time horizon (years)
+                <input type="number" id="sim-years" value="20" min="1" max="60" step="1">
+              </label>
+              <label>Nominal annual return (%)
+                <input type="number" id="sim-return" value="7" min="-50" max="50" step="any">
+                <small>Before fees and inflation.</small>
+              </label>
+              <label>Inflation (%)
+                <input type="number" id="sim-inflation" value="2.5" min="-10" max="50" step="any">
+              </label>
+              <label>First year
+                <input type="number" id="sim-start" value="" min="2009" max="2100" step="1">
+              </label>
+              <label class="check">
+                <input type="checkbox" id="sim-enforce" checked>
+                Enforce CRA Room Limits &amp; Auto-Overflow
+              </label>
+            </form>
+            <div id="sim-problems" role="status"></div>
+
+            <div id="sim-results">
+              <div id="sim-summary" class="macro-grid five"></div>
+              <h3>Growth over time</h3>
+              <div id="sim-chart" class="chart"></div>
+              <div id="sim-notes"></div>
+              <details class="opportunity">
+                <summary>Year-by-year breakdown</summary>
+                <div id="sim-table"></div>
+              </details>
+            </div>
+
+            <h3>Saved scenarios</h3>
+            <div class="save-bar">
+              <label>Scenario name
+                <input type="text" id="sim-name" maxlength="60">
+              </label>
+              <button type="button" id="sim-save">Save Scenario</button>
+            </div>
+            <p class="message" id="sim-message" role="status"></p>
+            <div id="sim-scenarios"></div>
+
+            <h3>Compare 2 Scenarios</h3>
+            <div class="macro-grid two">
+              <label>First
+                <select id="compare-a"></select>
+              </label>
+              <label>Second
+                <select id="compare-b"></select>
+              </label>
+            </div>
+            <div id="compare-result"></div>
+          </div>
+
+          <div id="panel-accounts" hidden>
+            <div id="ledger-tables"></div>
+          </div>
+        </details>
+      </section>
+
+      <!-- Economic insights made by the canadian-macro-affordability skill -->
+      <section class="card wide">
+        <details class="macro">
+          <summary><h2>Macro &amp; Affordability</h2></summary>
+          <div class="macro-bar">
+            <div id="macro-heading"></div>
+            <button type="button" id="macro-open">Import Insights</button>
+          </div>
+          <p class="message" id="macro-message" role="status"></p>
+          <div id="macro-content"></div>
+        </details>
+      </section>
+
+      <!-- General guide. The same text for everyone: it does not use any saved data. -->
+      <section class="card wide">
+        <details class="macro">
+          <summary><h2>What can go inside a TFSA?</h2></summary>
+          <p class="hint">
+            A TFSA is an account, not an investment: you choose what to hold in it. This guide is general education
+            and the same for everyone. It does not use your data or suggest what to buy.
+          </p>
+          <div class="table-wrapper">
+            <table class="guide-table">
+              <thead><tr><th>Type</th><th>Risk</th><th>Usual cost</th><th>Usual time to hold</th><th>Good to know</th></tr></thead>
+              <tbody>
+                <tr><td data-label="Type">Savings account</td><td data-label="Risk">Very low</td><td data-label="Usual cost">Usually none</td><td data-label="Usual time to hold">Any time</td><td data-label="Good to know">Emergency fund and money you need soon. Interest can be lower than inflation.</td></tr>
+                <tr><td data-label="Type">GIC</td><td data-label="Risk">Very low</td><td data-label="Usual cost">Usually none</td><td data-label="Usual time to hold">Until it matures, often 1 to 5 years</td><td data-label="Good to know">A known return on a known date. Many cannot be cashed early.</td></tr>
+                <tr><td data-label="Type">Bond ETF</td><td data-label="Risk">Low to medium</td><td data-label="Usual cost">Low yearly fee (MER)</td><td data-label="Usual time to hold">About 3 years or more</td><td data-label="Good to know">Steadier than shares, but the price falls when interest rates rise.</td></tr>
+                <tr><td data-label="Type">All-in-one ETF</td><td data-label="Risk">Medium to high, depending on how much is in shares</td><td data-label="Usual cost">About 0.2% a year</td><td data-label="Usual time to hold">About 5 to 10 years or more</td><td data-label="Good to know">Thousands of companies and often bonds in one fund, which keeps its own mix.</td></tr>
+                <tr><td data-label="Type">Mutual fund</td><td data-label="Risk">Depends on what it holds</td><td data-label="Usual cost">Often 1.5% to 2.5% a year at banks</td><td data-label="Usual time to hold">Depends on what it holds</td><td data-label="Good to know">Easy to buy at a bank. High fees take a large part of the growth over time.</td></tr>
+                <tr><td data-label="Type">Single shares</td><td data-label="Risk">High</td><td data-label="Usual cost">Trading fee, if your broker charges one</td><td data-label="Usual time to hold">10 years or more</td><td data-label="Good to know">One company can lose most of its value, so your result depends on a few names.</td></tr>
+                <tr><td data-label="Type">Foreign currency</td><td data-label="Risk">High</td><td data-label="Usual cost">Conversion cost on each trade</td><td data-label="Usual time to hold">No typical period</td><td data-label="Good to know">It earns little by itself. A gain needs the exchange rate to move your way.</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <h3>Questions to ask before you buy</h3>
+          <ul>
+            <li><strong>When do I need this money?</strong> Money you need within about 3 years usually belongs in savings or a GIC.</li>
+            <li><strong>What does it cost each year?</strong> Look for the MER on the fund's "Fund Facts" or "ETF Facts" page. A 2% fee on $10,000 is about $200 a year.</li>
+            <li><strong>How spread out is it?</strong> Check how many companies, industries and countries it holds.</li>
+            <li><strong>Could I leave it alone if it fell 30%?</strong> If not, choose something with less risk.</li>
+            <li><strong>Is it protected?</strong> CDIC covers eligible savings and GICs in a TFSA, up to $100,000 at each member bank. It does not cover ETFs, mutual funds, shares or bonds.</li>
+          </ul>
+
+          <h3>Watch out for</h3>
+          <ul>
+            <li><strong>Frequent trading.</strong> If the CRA decides your TFSA is running a trading business, its income is taxed. It looks at how often you trade, how long you hold, and what you know about markets.</li>
+            <li><strong>Losses.</strong> Room comes back only for money you withdraw, on January 1 of the next year. Money lost inside the account does not give you room back.</li>
+            <li><strong>Currency trading.</strong> Holding foreign cash is generally allowed, but fast trading or borrowing to trade is risky and can look like a business.</li>
+            <li><strong>Foreign dividends.</strong> Other countries, such as the U.S., can keep part of them as tax. In a TFSA, you cannot get that back.</li>
+            <li><strong>Investments that are not allowed.</strong> Some private shares and other products can lead to a large tax. Check with your bank or broker first.</li>
+          </ul>
+
+          <p class="hint">
+            Checked on 2026-12-30. Fees are typical, so check each product. For a personal choice, talk to a licensed advisor or a fee-only planner. Sources:
+            <a href="https://www.canada.ca/en/revenue-agency/services/tax/individuals/topics/tax-free-savings-account/contributing/before.html" target="_blank" rel="noopener">CRA: what a TFSA can hold</a>,
+            <a href="https://www.canada.ca/en/revenue-agency/services/tax/individuals/topics/tax-free-savings-account/withdraw.html" target="_blank" rel="noopener">CRA: withdrawals and room</a>,
+            <a href="https://www.taxtips.ca/tfsa/taxes-payable-re-tfsa.htm" target="_blank" rel="noopener">TaxTips.ca: TFSA taxes</a>,
+            <a href="https://www.canada.ca/en/financial-consumer-agency/services/banking/deposit-insurance.html" target="_blank" rel="noopener">Government of Canada: deposit insurance</a>.
+          </p>
+        </details>
+      </section>
+
+      <!-- Copy or move the saved data -->
+      <section class="card wide">
+        <h2>Backup of this user</h2>
+        <p class="hint">
+          Keep a copy of the active user's data in a file, and use it to restore or move the data. Each user has their own backup.
+        </p>
+        <div class="macro-buttons">
+          <button type="button" id="backup-save">Back up this user</button>
+          <label class="file-button">Restore a backup
+            <input type="file" id="backup-file" accept=".json,application/json">
+          </label>
+        </div>
+        <div class="message" id="backup-message" role="status"></div>
+      </section>
+    </div>
+  </main>
+
+  <!-- Optional: keep the active user's data in an online account -->
+  <dialog id="sign-in" aria-labelledby="sign-in-title">
+    <h2 id="sign-in-title">Save online</h2>
+    <p class="hint">Optional. Sign in to keep this user's data in an online account and use it on other devices. For now, only emails added by the owner of the app can save online.</p>
     <form id="sign-in-form">
       <label>Email
         <input type="email" id="sign-in-email" autocomplete="username" required>
@@ -49,466 +554,48 @@
       <label>Password
         <input type="password" id="sign-in-password" autocomplete="current-password" required>
       </label>
-      <button type="submit" id="sign-in-button">Sign in</button>
+      <div class="macro-buttons">
+        <button type="submit" id="sign-in-button">Sign in</button>
+        <button type="button" id="sign-in-cancel" class="secondary">Cancel</button>
+      </div>
       <button type="button" id="password-email" class="link">First time, or forgot your password?</button>
       <p class="message" id="sign-in-message" role="status"></p>
     </form>
-    <p class="hint">Only approved emails can sign in. Your data is saved in your own account, and other people who use the app cannot see it.</p>
-  </section>
+  </dialog>
 
-  <main>
-    <!-- Retirement profile and goals -->
-    <section class="card">
-      <h2>Retirement profile and goals</h2>
-      <form id="goal-form">
-        <label>Current age
-          <input type="number" id="current-age" min="16" max="100" step="1" required>
+  <!-- Create or rename a user -->
+  <dialog id="user-dialog" aria-labelledby="user-title">
+    <form id="user-form">
+      <h2 id="user-title">Create a user</h2>
+      <label>Name
+        <input type="text" id="user-name" maxlength="40" autocomplete="off" required>
+      </label>
+      <div id="user-extra">
+        <label>Province or territory (optional)
+          <select id="user-province"></select>
         </label>
-        <label>Target retirement age
-          <input type="number" id="retirement-age" min="17" max="110" step="1" required>
+        <label>Target retirement amount ($, optional)
+          <input type="number" id="user-target" min="1" step="0.01">
         </label>
-        <label>Target retirement amount ($)
-          <input type="number" id="target-amount" min="1" step="0.01" required>
-        </label>
-        <label>Annual inflation rate (%)
-          <input type="number" id="inflation-rate" min="-10" max="50" step="0.01" required>
-          <small>Enter the latest CPI rate from Statistics Canada or the Bank of Canada.</small>
-        </label>
-        <button type="submit">Save goals</button>
-        <p class="message" id="goal-message" role="status"></p>
-      </form>
-    </section>
-
-    <!-- New contribution -->
-    <section class="card">
-      <h2 id="entry-title">Add a contribution</h2>
-      <form id="entry-form">
-        <label>Date
-          <input type="date" id="entry-date" min="1950-01-01" required>
-        </label>
-        <label>Product
-          <select id="entry-product" required>
-            <option value="Chequing">Chequing</option>
-            <option value="Savings">Savings</option>
-            <option value="RRSP">RRSP</option>
-            <option value="TFSA">TFSA</option>
-            <option value="FHSA">FHSA</option>
-            <option value="GIC">GIC</option>
-            <option value="custom">Other (custom label)</option>
-          </select>
-        </label>
-        <label id="custom-label" hidden>Custom label
-          <input type="text" id="custom-product" maxlength="40">
-        </label>
-        <label>Amount added ($)
-          <input type="number" id="entry-amount" min="0.01" step="0.01" required>
-          <small id="amount-hint" hidden>A negative amount is a withdrawal. 0 means a balance with no contribution.</small>
-        </label>
-        <label>Previous balance ($, optional)
-          <input type="number" id="entry-balance" min="0" step="0.01">
-          <small>What the account was worth just <em>before</em> this contribution. This is how growth is measured.</small>
-        </label>
-        <div class="macro-buttons">
-          <button type="submit" id="entry-submit">Add entry</button>
-          <button type="button" id="entry-cancel" class="secondary" hidden>Cancel</button>
-        </div>
-        <p class="message" id="entry-message" role="status"></p>
-      </form>
-    </section>
-
-    <!-- Import a statement or screenshot -->
-    <section class="card import">
-      <h2>Import a statement or screenshot</h2>
-      <p class="hint">Your files and pictures are read on this device and are never sent anywhere. You check everything before it is saved.</p>
-      <form id="import-form">
-        <label>Screenshot, PDF or CSV statement
-          <input type="file" id="import-file" accept=".csv,.txt,.pdf,.xls,.xlsx,image/*">
-        </label>
-        <label>Or paste text
-          <textarea id="import-text" rows="5"></textarea>
-          <small>
-            You can write it in your own words: "Deposited $500 in my TFSA on Dec 1, 2026".
-            You can also paste cells from Excel, or text copied from a picture.
-          </small>
-        </label>
-        <button type="submit">Read text</button>
-        <p class="message" id="import-message" role="status"></p>
-      </form>
-
-      <!-- Filled in by app.js once something has been read -->
-      <form id="review-form" hidden>
-        <h3>Check before saving</h3>
-        <p class="hint">
-          Money out has a minus sign. An amount of 0 records only a balance.
-          Keep withdrawals ticked, or that spending will look like a loss.
-        </p>
-        <label>Product for all rows
-          <input type="text" id="import-product" list="product-names" maxlength="40">
-        </label>
-        <datalist id="product-names"></datalist>
-        <div id="review-rows"></div>
-        <p class="message" id="review-message" role="status"></p>
-        <button type="submit">Save ticked rows</button>
-        <button type="button" id="import-cancel" class="secondary">Cancel</button>
-      </form>
-    </section>
-
-    <!-- Economic insights made by the canadian-macro-affordability skill -->
-    <section class="card wide">
-      <details class="macro" open>
-        <summary><h2>Macro &amp; Affordability</h2></summary>
-        <div class="macro-bar">
-          <div id="macro-heading"></div>
-          <button type="button" id="macro-open">Import Insights</button>
-        </div>
-        <p class="message" id="macro-message" role="status"></p>
-        <div id="macro-content"></div>
-      </details>
-    </section>
-
-    <!-- Accounts, products and savings simulations. The math is in simulator.js. -->
-    <section class="card wide">
-      <details class="macro" open>
-        <summary><h2>Simulator &amp; Ledger</h2></summary>
-        <div class="macro-bar">
-          <div class="pills">
-            <button type="button" id="tab-simulator" aria-pressed="true">PV / FV Simulator</button>
-            <button type="button" id="tab-accounts" aria-pressed="false">Accounts &amp; Products</button>
-          </div>
-          <div class="macro-buttons">
-            <button type="button" id="ledger-sample" class="small">Load Sample Data</button>
-            <button type="button" id="ledger-remove-sample" class="secondary small">Remove sample data</button>
-            <button type="button" id="rules-open" class="secondary small">Tax Rules</button>
-            <button type="button" id="ledger-import" class="secondary small">Import store.json / Scenario JSON</button>
-            <button type="button" id="ledger-export" class="secondary small">Export store.json</button>
-          </div>
-        </div>
-        <p class="message" id="ledger-message" role="status"></p>
-
-        <div id="panel-simulator">
-          <form id="sim-form" class="sim-fields" novalidate>
-            <label>Account
-              <select id="sim-account"></select>
-              <small id="sim-account-hint"></small>
-            </label>
-            <label id="sim-type-label">Account type
-              <select id="sim-type"></select>
-            </label>
-            <label id="sim-room-label">Carryforward room ($)
-              <input type="number" id="sim-room" value="0" min="0" step="any">
-              <small>Unused room from earlier years, without the first year's new room.</small>
-            </label>
-            <label>Product
-              <select id="sim-product"></select>
-            </label>
-            <label>MER (%)
-              <input type="number" id="sim-mer" value="0.2" min="0" max="20" step="any">
-            </label>
-            <label>Starting balance, PV ($)
-              <input type="number" id="sim-pv" value="10000" min="0" max="1000000000" step="any">
-            </label>
-            <label>Monthly contribution, PMT ($)
-              <input type="number" id="sim-pmt" value="500" min="0" max="10000000" step="any">
-            </label>
-            <label>Time horizon (years)
-              <input type="number" id="sim-years" value="20" min="1" max="60" step="1">
-            </label>
-            <label>Nominal annual return (%)
-              <input type="number" id="sim-return" value="7" min="-50" max="50" step="any">
-              <small>Before fees and inflation.</small>
-            </label>
-            <label>Inflation (%)
-              <input type="number" id="sim-inflation" value="2.5" min="-10" max="50" step="any">
-            </label>
-            <label>First year
-              <input type="number" id="sim-start" value="" min="2009" max="2100" step="1">
-            </label>
-            <label class="check">
-              <input type="checkbox" id="sim-enforce" checked>
-              Enforce CRA Room Limits &amp; Auto-Overflow
-            </label>
-          </form>
-          <div id="sim-problems" role="status"></div>
-
-          <div id="sim-results">
-            <div id="sim-summary" class="macro-grid five"></div>
-            <h3>Growth over time</h3>
-            <div id="sim-chart" class="chart"></div>
-            <div id="sim-notes"></div>
-            <details class="opportunity">
-              <summary>Year-by-year breakdown</summary>
-              <div id="sim-table"></div>
-            </details>
-          </div>
-
-          <h3>Saved scenarios</h3>
-          <div class="save-bar">
-            <label>Scenario name
-              <input type="text" id="sim-name" maxlength="60">
-            </label>
-            <button type="button" id="sim-save">Save Scenario</button>
-          </div>
-          <p class="message" id="sim-message" role="status"></p>
-          <div id="sim-scenarios"></div>
-
-          <h3>Compare 2 Scenarios</h3>
-          <div class="macro-grid two">
-            <label>First
-              <select id="compare-a"></select>
-            </label>
-            <label>Second
-              <select id="compare-b"></select>
-            </label>
-          </div>
-          <div id="compare-result"></div>
-        </div>
-
-        <div id="panel-accounts" hidden>
-          <div id="ledger-tables"></div>
-        </div>
-      </details>
-    </section>
-
-    <!-- Income, employer match, plans and debts. Used by the cash flow and the advice. -->
-    <section class="card wide">
-      <h2>Profile &amp; Benefits</h2>
-      <p class="hint">
-        Used for your cash flow and advice. It is saved in this browser, and in your own account if you are signed in.
-      </p>
-      <form id="profile-form" novalidate>
-        <h3>Income and living costs</h3>
-        <div class="sim-fields">
-          <label>Province or territory
-            <select id="p-province"></select>
-          </label>
-          <label>Yearly pay before tax ($)
-            <input type="number" id="p-gross" min="0" step="any">
-            <small>Needed for your tax rate and for a match based on salary.</small>
-          </label>
-          <label>You are paid
-            <select id="p-frequency">
-              <option value="52">Every week</option>
-              <option value="26" selected>Every two weeks</option>
-              <option value="24">Twice a month</option>
-              <option value="12">Every month</option>
-            </select>
-          </label>
-          <label>Monthly take-home pay ($, optional)
-            <input type="number" id="p-net" min="0" step="any">
-            <small>More accurate than our estimate, if you know it.</small>
-          </label>
-          <label>Monthly living expenses ($)
-            <input type="number" id="p-expenses" min="0" step="any">
-            <small>Housing, food, transport, insurance. Leave out debt payments.</small>
-          </label>
-          <label>Expected raise (% a year)
-            <input type="number" id="p-raise" value="0" step="any">
-          </label>
-          <label>Yearly bonus after tax ($)
-            <input type="number" id="p-bonus" value="0" min="0" step="any">
-          </label>
-          <label>Bonus month
-            <select id="p-bonus-month"></select>
-          </label>
-        </div>
-
-        <h3>Employer match</h3>
-        <label class="check"><input type="checkbox" id="p-match">My employer matches RRSP, DPSP or pension contributions</label>
-        <div id="match-fields" class="sim-fields" hidden>
-          <label>Employer adds (% of what you put in)
-            <input type="number" id="p-match-rate" min="0" step="any">
-            <small>100 means dollar for dollar.</small>
-          </label>
-          <label>Up to (% of your salary)
-            <input type="number" id="p-match-limit" min="0" step="any">
-          </label>
-          <label>Most the employer adds ($ a year)
-            <input type="number" id="p-match-cap" min="0" step="any">
-            <small>Fill in this limit, the one before, or both.</small>
-          </label>
-          <label>You put in now
-            <input type="number" id="p-yours" min="0" step="any">
-          </label>
-          <label>Your amount is
-            <select id="p-yours-unit">
-              <option value="percent">% of salary</option>
-              <option value="amount">$ a month</option>
-            </select>
-          </label>
-          <label class="check"><input type="checkbox" id="p-deducted" checked>The take-home pay I typed already has this taken off</label>
-        </div>
-
-        <h3>Planned monthly contributions</h3>
-        <p class="hint" id="pace-hint"></p>
-        <div class="sim-fields">
-          <label>FHSA ($)<input type="number" id="p-plan-fhsa" value="0" min="0" step="any"></label>
-          <label>TFSA ($)<input type="number" id="p-plan-tfsa" value="0" min="0" step="any"></label>
-          <label>RRSP ($, outside work)<input type="number" id="p-plan-rrsp" value="0" min="0" step="any"></label>
-          <label>Savings or GIC ($)<input type="number" id="p-plan-savings" value="0" min="0" step="any"></label>
-        </div>
-
-        <h3>Assumptions</h3>
-        <div class="sim-fields">
-          <label>Expected return (% a year, after fees)
-            <input type="number" id="p-return" value="5" step="any">
-          </label>
-          <label>High-interest debt starts at (% APR)
-            <input type="number" id="p-high" value="7" min="0" step="any">
-          </label>
-        </div>
-        <button type="submit">Save profile</button>
-        <div class="message" id="profile-message" role="status"></div>
-      </form>
-      <div id="profile-summary"></div>
-
-      <h3>Debts</h3>
-      <div id="debt-list"></div>
-      <form id="debt-form">
-        <h4 id="debt-title">Add a debt</h4>
-        <div class="sim-fields">
-          <label>Label
-            <input type="text" id="debt-label" maxlength="40" list="debt-names" required>
-          </label>
-          <label>Balance ($)
-            <input type="number" id="debt-balance" min="0" max="1000000000" step="0.01" required>
-          </label>
-          <label>Interest rate (% APR)
-            <input type="number" id="debt-apr" min="0" max="100" step="any" required>
-          </label>
-          <label>Minimum monthly payment ($)
-            <input type="number" id="debt-payment" min="0" max="10000000" step="0.01" required>
-          </label>
-        </div>
-        <datalist id="debt-names">
-          <option value="Credit card"></option>
-          <option value="Car loan"></option>
-          <option value="Line of credit"></option>
-          <option value="Student loan"></option>
-        </datalist>
-        <div class="macro-buttons">
-          <button type="submit" id="debt-submit">Add debt</button>
-          <button type="button" id="debt-cancel" class="secondary" hidden>Cancel</button>
-        </div>
-        <p class="message" id="debt-message" role="status"></p>
-      </form>
-    </section>
-
-    <!-- The next 36 months -->
-    <section class="card wide">
-      <h2>3-Year Cash Flow</h2>
-      <div id="cash-flow"></div>
-    </section>
-
-    <!-- One best next action, at most once per calendar month -->
-    <section class="card wide">
-      <h2>Personalized Advice</h2>
-      <p class="hint">
-        One best next action, chosen by fixed rules from your profile, debts, cash flow, entries and goals.
-        It is educational information, not licensed financial, tax or legal advice.
-      </p>
-      <div id="advice"></div>
-      <div class="macro-buttons">
-        <button type="button" id="snapshot-export" class="secondary small">Export JSON for Claude skills</button>
+        <p class="hint">Each user has separate data, but no password: anyone who can open this browser can open every user.</p>
       </div>
-      <p class="message" id="snapshot-message" role="status"></p>
-    </section>
-
-    <!-- General guide. The same text for everyone: it does not use any saved data. -->
-    <section class="card wide">
-      <details class="macro">
-        <summary><h2>What can go inside a TFSA?</h2></summary>
-        <p class="hint">
-          A TFSA is an account, not an investment: you choose what to hold in it. This guide is general education
-          and the same for everyone. It does not use your data or suggest what to buy.
-        </p>
-        <div class="table-wrapper">
-          <table class="guide-table">
-            <thead><tr><th>Type</th><th>Risk</th><th>Usual cost</th><th>Usual time to hold</th><th>Good to know</th></tr></thead>
-            <tbody>
-              <tr><td data-label="Type">Savings account</td><td data-label="Risk">Very low</td><td data-label="Usual cost">Usually none</td><td data-label="Usual time to hold">Any time</td><td data-label="Good to know">Emergency fund and money you need soon. Interest can be lower than inflation.</td></tr>
-              <tr><td data-label="Type">GIC</td><td data-label="Risk">Very low</td><td data-label="Usual cost">Usually none</td><td data-label="Usual time to hold">Until it matures, often 1 to 5 years</td><td data-label="Good to know">A known return on a known date. Many cannot be cashed early.</td></tr>
-              <tr><td data-label="Type">Bond ETF</td><td data-label="Risk">Low to medium</td><td data-label="Usual cost">Low yearly fee (MER)</td><td data-label="Usual time to hold">About 3 years or more</td><td data-label="Good to know">Steadier than shares, but the price falls when interest rates rise.</td></tr>
-              <tr><td data-label="Type">All-in-one ETF</td><td data-label="Risk">Medium to high, depending on how much is in shares</td><td data-label="Usual cost">About 0.2% a year</td><td data-label="Usual time to hold">About 5 to 10 years or more</td><td data-label="Good to know">Thousands of companies and often bonds in one fund, which keeps its own mix.</td></tr>
-              <tr><td data-label="Type">Mutual fund</td><td data-label="Risk">Depends on what it holds</td><td data-label="Usual cost">Often 1.5% to 2.5% a year at banks</td><td data-label="Usual time to hold">Depends on what it holds</td><td data-label="Good to know">Easy to buy at a bank. High fees take a large part of the growth over time.</td></tr>
-              <tr><td data-label="Type">Single shares</td><td data-label="Risk">High</td><td data-label="Usual cost">Trading fee, if your broker charges one</td><td data-label="Usual time to hold">10 years or more</td><td data-label="Good to know">One company can lose most of its value, so your result depends on a few names.</td></tr>
-              <tr><td data-label="Type">Foreign currency</td><td data-label="Risk">High</td><td data-label="Usual cost">Conversion cost on each trade</td><td data-label="Usual time to hold">No typical period</td><td data-label="Good to know">It earns little by itself. A gain needs the exchange rate to move your way.</td></tr>
-            </tbody>
-          </table>
-        </div>
-
-        <h3>Questions to ask before you buy</h3>
-        <ul>
-          <li><strong>When do I need this money?</strong> Money you need within about 3 years usually belongs in savings or a GIC.</li>
-          <li><strong>What does it cost each year?</strong> Look for the MER on the fund's "Fund Facts" or "ETF Facts" page. A 2% fee on $10,000 is about $200 a year.</li>
-          <li><strong>How spread out is it?</strong> Check how many companies, industries and countries it holds.</li>
-          <li><strong>Could I leave it alone if it fell 30%?</strong> If not, choose something with less risk.</li>
-          <li><strong>Is it protected?</strong> CDIC covers eligible savings and GICs in a TFSA, up to $100,000 at each member bank. It does not cover ETFs, mutual funds, shares or bonds.</li>
-        </ul>
-
-        <h3>Watch out for</h3>
-        <ul>
-          <li><strong>Frequent trading.</strong> If the CRA decides your TFSA is running a trading business, its income is taxed. It looks at how often you trade, how long you hold, and what you know about markets.</li>
-          <li><strong>Losses.</strong> Room comes back only for money you withdraw, on January 1 of the next year. Money lost inside the account does not give you room back.</li>
-          <li><strong>Currency trading.</strong> Holding foreign cash is generally allowed, but fast trading or borrowing to trade is risky and can look like a business.</li>
-          <li><strong>Foreign dividends.</strong> Other countries, such as the U.S., can keep part of them as tax. In a TFSA, you cannot get that back.</li>
-          <li><strong>Investments that are not allowed.</strong> Some private shares and other products can lead to a large tax. Check with your bank or broker first.</li>
-        </ul>
-
-        <p class="hint">
-          Checked on 2026-12-30. Fees are typical, so check each product. For a personal choice, talk to a licensed advisor or a fee-only planner. Sources:
-          <a href="https://www.canada.ca/en/revenue-agency/services/tax/individuals/topics/tax-free-savings-account/contributing/before.html" target="_blank" rel="noopener">CRA: what a TFSA can hold</a>,
-          <a href="https://www.canada.ca/en/revenue-agency/services/tax/individuals/topics/tax-free-savings-account/withdraw.html" target="_blank" rel="noopener">CRA: withdrawals and room</a>,
-          <a href="https://www.taxtips.ca/tfsa/taxes-payable-re-tfsa.htm" target="_blank" rel="noopener">TaxTips.ca: TFSA taxes</a>,
-          <a href="https://www.canada.ca/en/financial-consumer-agency/services/banking/deposit-insurance.html" target="_blank" rel="noopener">Government of Canada: deposit insurance</a>.
-        </p>
-      </details>
-    </section>
-
-    <!-- Ideas for this month, quarter and year -->
-    <section class="card wide">
-      <h2>Opportunities</h2>
-      <p class="hint">
-        General education based on your entries, not personalized financial, tax or legal advice.
-        Check the details for your own situation before you act.
-      </p>
-      <p class="hint" id="tax-facts-note"></p>
-      <div id="opportunities"></div>
-    </section>
-
-    <!-- Performance compared with inflation -->
-    <section class="card wide">
-      <h2>Performance vs. inflation</h2>
-      <div id="performance"></div>
-    </section>
-
-    <!-- Best periods -->
-    <section class="card wide">
-      <h2>Peak saving and investing periods</h2>
-      <div id="peaks" class="peaks"></div>
-    </section>
-
-    <!-- History, newest first -->
-    <section class="card wide">
-      <h2>History</h2>
-      <p class="hint" id="flame-hint"></p>
-      <div id="history"></div>
-    </section>
-
-    <!-- Copy or move the saved data -->
-    <section class="card wide">
-      <h2>Backup</h2>
-      <p class="hint">
-        Keep your own copy of your data in a file, and use it to restore or move your data.
-      </p>
+      <p class="message" id="user-message" role="status"></p>
       <div class="macro-buttons">
-        <button type="button" id="backup-save">Back up all data</button>
-        <label class="file-button">Restore a backup
-          <input type="file" id="backup-file" accept=".json,application/json">
-        </label>
+        <button type="submit" id="user-submit">Create user</button>
+        <button type="button" id="user-cancel" class="secondary">Cancel</button>
       </div>
-      <div class="message" id="backup-message" role="status"></div>
-    </section>
-  </main>
+    </form>
+  </dialog>
+
+  <!-- All users on this device -->
+  <dialog id="users-dialog" aria-labelledby="users-title">
+    <h2 id="users-title">Users on this device</h2>
+    <div id="users-list"></div>
+    <div class="macro-buttons">
+      <button type="button" id="users-create">+ Create User</button>
+      <button type="button" id="users-close" class="secondary">Close</button>
+    </div>
+  </dialog>
 
   <!-- Window for importing insights. It stays closed until the button is clicked. -->
   <dialog id="macro-dialog" aria-labelledby="macro-dialog-title">

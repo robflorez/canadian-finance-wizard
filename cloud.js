@@ -22,7 +22,7 @@ const CLOUD_MESSAGES = {
   MISSING_PASSWORD: "Type your password.",
   USER_DISABLED: "This account is turned off. Ask the owner of the app.",
   TOO_MANY_ATTEMPTS_TRY_LATER: "Too many tries. Wait a few minutes, or reset your password.",
-  PERMISSION_DENIED: "This email is not approved to use the app. Ask the owner."
+  PERMISSION_DENIED: "This email cannot save online yet. You can still use the app on this device, or ask the owner to add it."
 };
 
 // These mean the person must type their password again
