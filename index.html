@@ -140,6 +140,30 @@
             <label class="check"><input type="checkbox" id="p-deducted" checked>The take-home pay I typed already has this taken off</label>
           </div>
 
+          <h3 id="p-room">Contribution room</h3>
+          <p class="hint">
+            What you can still put in, from
+            <a href="https://www.canada.ca/en/revenue-agency/services/e-services/cra-login-services.html" target="_blank" rel="noopener">CRA My Account</a>.
+            Take off deposits the CRA does not show yet. Deposits you log here later are taken off for you.
+          </p>
+          <div class="sim-fields">
+            <label>RRSP room ($)
+              <input type="number" id="p-room-rrsp" min="0" step="any">
+              <small>Your "deduction limit", minus contributions not used yet.</small>
+            </label>
+            <label>TFSA room ($)
+              <input type="number" id="p-room-tfsa" min="0" step="any">
+            </label>
+            <label>FHSA room ($)
+              <input type="number" id="p-room-fhsa" min="0" step="any">
+              <small>Leave empty if you have not opened one.</small>
+            </label>
+            <label>Room on this date
+              <input type="date" id="p-room-date" min="2009-01-01">
+            </label>
+          </div>
+          <div class="hint" id="room-now"></div>
+
           <h3>Planned monthly contributions</h3>
           <p class="hint" id="pace-hint"></p>
           <div class="sim-fields">
@@ -345,6 +369,16 @@
         <p class="message" id="snapshot-message" role="status"></p>
       </section>
 
+      <!-- How much to move between accounts. Always uses the latest saved data. -->
+      <section class="card wide" id="moves-card">
+        <h2>Tax-efficient money moves</h2>
+        <p class="hint">
+          Estimates of what you could move now, from your savings, debts and contribution room. They change when your data changes.
+          Educational information, not licensed financial or tax advice.
+        </p>
+        <div id="money-moves"></div>
+      </section>
+
       <!-- Ideas for this month, quarter and year -->
       <section class="card wide">
         <h2>Opportunities</h2>
@@ -477,7 +511,7 @@
 
       <!-- General guide. The same text for everyone: it does not use any saved data. -->
       <section class="card wide">
-        <details class="macro">
+        <details class="macro" id="tfsa-guide">
           <summary><h2>What can go inside a TFSA?</h2></summary>
           <p class="hint">
             A TFSA is an account, not an investment: you choose what to hold in it. This guide is general education

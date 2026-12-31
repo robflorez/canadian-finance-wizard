@@ -669,6 +669,21 @@ tr.short td {
   font-weight: 600;
 }
 
+/* Money moves */
+#money-moves li {
+  max-width: 75ch;
+  margin-bottom: 8px;
+}
+
+#money-moves ol,
+#money-moves ul {
+  padding-left: 20px;
+}
+
+.moves strong {
+  font-size: 1.1rem;
+}
+
 /* TFSA guide */
 .guide-table td {
   white-space: normal;

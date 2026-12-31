@@ -799,6 +799,8 @@ function getAlerts(picture) {
   if (plan.startingCash < essentials) alerts.push([`Your cash covers less than one month of essentials (${money.format(essentials)}).`, "Update accounts", "accounts"]);
   if (match.missed >= 1) alerts.push([`You are missing ${money.format(match.missed)} a year of employer match.`, "See match", "profile", "profile-summary"]);
   if (highDebts.length > 0) alerts.push([`${highDebts.length === 1 ? "1 debt has" : `${highDebts.length} debts have`} high interest: ${highDebts.map((debt) => `${debt.label} (${debt.apr}%)`).join(", ")}.`, "See debts", "profile", "debts"]);
+  const moves = getMoneyMoves(todayLocal()).moves;
+  if (moves.length > 0) alerts.push([`${moveText(moves[0])}${moves.length > 1 ? `, and ${moves.length - 1} more` : ""}.`, "See money moves", "advice", "moves-card"]);
   return alerts;
 }
 
@@ -3619,6 +3621,19 @@ const DEBT_FIELDS = {
   "minPayment": numberFrom(0, 10000000)
 };
 
+// Contribution room. It is optional, and older profiles do not have it (see specs/010/spec.md).
+// Each one is [input, account, highest amount]. FHSA: 8,000 this year plus at most 8,000 carried forward.
+const ROOM_INPUTS = [
+  ["p-room-rrsp", "RRSP", 10000000],
+  ["p-room-tfsa", "TFSA", 10000000],
+  ["p-room-fhsa", "FHSA", 16000]
+];
+const ROOM_FIELDS = {
+  ...Object.fromEntries(ROOM_INPUTS.map(([, type, max]) => [type, optional(numberFrom(0, max))])),
+  "date": "date",
+  "savedAt": "number"
+};
+
 // Rules that involve more than one field. Returns a list of problems.
 function checkProfileRules(profile) {
   const { income, employer } = profile;
@@ -3638,6 +3653,7 @@ function checkProfileRules(profile) {
 
 function checkProfile(value) {
   const problems = checkFields(value, PROFILE_FIELDS, "Profile: ");
+  if (problems.length === 0 && value.room) problems.push(...checkFields(value.room, ROOM_FIELDS, "Contribution room: "));
   return problems.length > 0 ? problems : checkProfileRules(value);
 }
 
@@ -3674,8 +3690,12 @@ function readPath(data, path) {
 }
 
 function fillProfileForm() {
+  ROOM_INPUTS.forEach(([id, type]) => { byId(id).value = profile?.room?.[type] ?? ""; });
+  byId("p-room-date").value = profile?.room?.date ?? todayLocal();
+  byId("p-room-date").max = todayLocal();
   if (!profile) {
     byId("profile-form").reset();
+    byId("p-room-date").value = todayLocal();
     byId("p-bonus-month").value = 12;
     byId("p-province").value = activeUser?.province ?? ""; // typed when the user was created
     showMatchFields();
@@ -3689,6 +3709,29 @@ function fillProfileForm() {
   byId("p-yours-unit").value = profile.employer.contributionUnit;
   byId("p-deducted").checked = profile.employer.alreadyDeducted;
   showMatchFields();
+}
+
+// A new amount is about today, unless the date is changed after it
+ROOM_INPUTS.forEach(([id]) => byId(id).addEventListener("input", () => { byId("p-room-date").value = todayLocal(); }));
+
+// Read the room fields. Adds to the list of problems, and returns null if nothing was typed.
+function readRoomForm(problems) {
+  const room = {};
+  ROOM_INPUTS.forEach(([id, type, max]) => {
+    const text = byId(id).value.trim();
+    room[type] = text === "" ? null : Number(text);
+    const problem = room[type] === null ? "" : numberFrom(0, max)(room[type]);
+    if (problem) problems.push(`"${type} room" ${problem}.`);
+  });
+  if (ROOM_INPUTS.every(([, type]) => room[type] === null)) return null;
+  room.date = byId("p-room-date").value;
+  if (!isRealDate(room.date) || room.date > todayLocal()) problems.push("\"Room on this date\" must be today or earlier.");
+
+  // Same numbers as before: keep the time, so deposits logged since then still count
+  const old = profile && profile.room;
+  const isSame = old && ["RRSP", "TFSA", "FHSA", "date"].every((key) => old[key] === room[key]);
+  room.savedAt = isSame ? old.savedAt : Date.now();
+  return room;
 }
 
 byId("profile-form").addEventListener("submit", (event) => {
@@ -3721,6 +3764,7 @@ byId("profile-form").addEventListener("submit", (event) => {
     const last = keys.pop();
     (keys.length > 0 ? newProfile[keys[0]] : newProfile)[last] = isUnused ? null : value;
   });
+  newProfile.room = readRoomForm(problems);
   problems.push(...checkProfileRules(newProfile));
   if (problems.length > 0) {
     showProblems(byId("profile-message"), "Please fix this before saving:", problems);
@@ -4009,6 +4053,186 @@ function showProfileResults() {
   showProfileSummary(picture);
   showDebts();
   showCashFlow(picture);
+  showRoom(todayLocal());
+  showMoneyMoves(todayLocal());
+}
+
+// ----- Contribution room and money moves -----
+//
+// Rules in specs/010/spec.md. When something is not known, show less room, never more.
+
+// The room left today, as { TFSA: { left, over }, ... }. Accounts without a typed amount are missing.
+function getRoom(today) {
+  const room = profile && profile.room;
+  const result = {};
+  if (!room) return result;
+  LIMITED_TYPES.filter((type) => (room[type] ?? null) !== null).forEach((type) => {
+    // An entry's id is the time it was added, so it shows what was logged later that same day
+    const later = toCents(entries
+      .filter((entry) => entry.product === type && entry.amount > 0 &&
+        (entry.date > room.date || (entry.date === room.date && entry.id > room.savedAt)))
+      .reduce((total, entry) => total + entry.amount, 0));
+    let total = room[type];
+    if (type === "TFSA") { // each January 1 adds the new year's limit
+      for (let year = Number(room.date.slice(0, 4)) + 1; year <= Number(today.slice(0, 4)); year++) {
+        total += TAX_FACTS[year] ? TAX_FACTS[year].tfsaLimit : 0;
+      }
+    }
+    result[type] = { left: toCents(Math.max(0, total - later)), over: toCents(Math.max(0, later - total)) };
+  });
+  return result;
+}
+
+// Room typed in an earlier year misses this year's new RRSP and FHSA room
+function isRoomOld(today) {
+  return Boolean(profile && profile.room && profile.room.date.slice(0, 4) < today.slice(0, 4));
+}
+
+const SMALLEST_MOVE = 50;
+
+// How much money could move, and where. Returns null without a profile.
+//   moves: [{ from, to, type, amount, saved }], where "saved" is in dollars
+function getMoneyMoves(today) {
+  const picture = getPicture(today);
+  if (!picture) return null;
+  const { balances, tax, plan } = picture;
+  const { income, planned } = profile;
+  const buffer = toCents(picture.essentials * BUFFER_MONTHS);
+  const room = getRoom(today);
+  const taxRate = tax ? tax.marginalRatePct : EXAMPLE_TAX_RATE;
+  const result = { moves: [], buffer, room, taxRate, isExampleTax: !tax, isShort: picture.deficits.length > 0, spare: 0, left: 0 };
+
+  // Money that can move. Chequing helps to fill the emergency fund, but stays where it is.
+  const sources = [
+    { from: "Savings", amount: Math.floor(Math.max(0, Math.min(balances.Savings || 0, plan.startingCash - buffer))) },
+    { from: "GIC", amount: Math.floor(Math.max(0, balances.GIC || 0)) }
+  ];
+  result.spare = sources.reduce((total, source) => total + source.amount, 0);
+  result.left = result.spare;
+  if (result.isShort) return result;
+
+  // Take up to "most" from the sources. "saving" gives the dollars saved for one amount.
+  const send = (to, type, most, saving) => {
+    let space = Math.floor(most);
+    sources.forEach((source) => {
+      const amount = Math.min(source.amount, space);
+      if (amount < SMALLEST_MOVE) return;
+      result.moves.push({ from: source.from, to, type, amount, saved: toCents(saving(amount)) });
+      source.amount -= amount;
+      space -= amount;
+      result.left -= amount;
+    });
+  };
+
+  picture.highDebts.forEach((debt) => send(debt.label, "debt", debt.balance, (amount) => amount * debt.apr / 100));
+
+  // Keep room for what is still planned this year, at home and at work
+  const monthsLeft = 12 - Number(today.slice(5, 7));
+  const work = (picture.yours + picture.match.received) / 12;
+  const free = (type) => room[type]
+    ? room[type].left - (planned[type] + (type === "RRSP" ? work : 0)) * monthsLeft
+    : 0;
+
+  // An FHSA or RRSP contribution lowers the taxable income
+  let deducted = tax ? picture.yours + (planned.FHSA + planned.RRSP) * 12 : 0;
+  const deduct = (amount) => {
+    if (!tax) return amount * taxRate / 100;
+    const before = estimateTakeHome(income.grossAnnual, income.province, deducted).net;
+    deducted += amount;
+    return estimateTakeHome(income.grossAnnual, income.province, deducted).net - before;
+  };
+  send("your FHSA", "FHSA", free("FHSA"), deduct);
+  if (tax) {
+    // Only the part of the income above the lowest federal bracket
+    const above = estimateTakeHome(income.grossAnnual, income.province, deducted).taxable - INCOME_TAX.federal.brackets[1][0];
+    send("your RRSP", "RRSP", Math.min(free("RRSP"), above), deduct);
+  }
+  send("your TFSA", "TFSA", free("TFSA"), (amount) => amount * EXAMPLE_INTEREST / 100 * taxRate / 100);
+  return result;
+}
+
+function moveText({ from, to, type, amount }) {
+  const dollars = wholeDollars.format(amount);
+  const source = from === "GIC" ? "your GIC, when it matures," : "Savings";
+  return type === "debt" ? `Use ${dollars} from ${source} to pay down ${to}` : `Move ${dollars} from ${source} to ${to}`;
+}
+
+function moveReason({ type, saved }, info) {
+  const dollars = wholeDollars.format(saved);
+  const rate = info.isExampleTax ? ` at an example ${info.taxRate}% tax rate` : "";
+  if (type === "debt") return `Saves about ${dollars} in interest over the next year. This comes before investing.`;
+  if (type === "TFSA") return `Saves about ${dollars} in tax each year${rate} if it earns ${EXAMPLE_INTEREST}% interest. More if it earns more.`;
+  return `Could lower your income tax by about ${dollars}${rate}, for the year you deduct it.` +
+    (type === "FHSA" ? " Withdrawals for a first home are tax-free." : " Withdrawals are taxed later.");
+}
+
+function showRoom(today) {
+  const room = getRoom(today);
+  const parts = Object.entries(room).map(([type, { left, over }]) =>
+    over > 0 ? `${type} ⚠ ${money.format(over)} over` : `${type} ${money.format(left)}`);
+  byId("room-now").textContent = parts.length === 0 ? "" : `Room left now, after the deposits you logged: ${parts.join(", ")}.` +
+    (isRoomOld(today) ? " ⚠ Your numbers are from last year or earlier. Only the new TFSA limit was added, so please update them." : "");
+}
+
+function showMoneyMoves(today) {
+  const box = byId("money-moves");
+  const info = getMoneyMoves(today);
+  const toRoom = (text) => makeButton(text, () => goTo("profile", "p-room"), "");
+  if (!info) {
+    box.replaceChildren(makeElement("p", "Save your profile first, with your contribution room.", "hint"), makeButton("Go to your profile", () => goTo("profile", "profile-form"), ""));
+    return;
+  }
+  const missing = ["RRSP", "TFSA", "FHSA"].filter((type) => !info.room[type]);
+  const parts = [];
+
+  if (info.isShort) {
+    parts.push(makeElement("p", "⚠ Some months in your 3-year cash flow are short of money. Keep your savings where you can reach them until that is fixed.", "bad"));
+  } else if (info.spare < SMALLEST_MOVE) {
+    parts.push(makeElement("p", `Nothing to move now. Three months of essentials is ${wholeDollars.format(info.buffer)}, and your logged savings do not go above that.`));
+  } else if (info.moves.length === 0) {
+    parts.push(makeElement("p", missing.length === 3
+      ? `You have about ${wholeDollars.format(info.spare)} above your emergency fund. Add your contribution room to see where it could go.`
+      : `You have about ${wholeDollars.format(info.spare)} above your emergency fund, but the room you typed is used or kept for your planned contributions. It can stay where it is.`));
+  }
+
+  if (info.moves.length > 0) {
+    const list = makeElement("ol", undefined, "moves");
+    info.moves.forEach((move) => {
+      const item = makeElement("li");
+      item.append(makeElement("strong", `${moveText(move)}.`), makeElement("p", moveReason(move, info), "hint"));
+      list.appendChild(item);
+    });
+    parts.push(list, makeElement("p", `This keeps ${wholeDollars.format(info.buffer)}, three months of essentials, in Savings and Chequing.` +
+      (info.left >= SMALLEST_MOVE ? ` The other ${wholeDollars.format(info.left)} can stay where it is.` : "")));
+
+    if (info.moves.some((move) => move.type !== "debt")) {
+      const choices = makeElement("ul");
+      [["Leave it there as savings or a GIC.", " Same low risk as today, with the tax benefit. Fits money you need within about 3 years."],
+        ["Invest it, for example in broad funds or shares.", " Can grow more, but can also fall. Fits money you can leave alone for 5 to 10 years or more. The app does not choose investments for you."]
+      ].forEach(([title, text]) => {
+        const item = makeElement("li");
+        item.append(makeElement("strong", title), text);
+        choices.appendChild(item);
+      });
+      parts.push(makeElement("h3", "Once the money is inside"), choices, makeButton("Compare types of investments", () => goTo("tools", "tfsa-guide")));
+    }
+
+    const steps = makeElement("ol");
+    ["Check that this Savings or GIC is not already inside a TFSA, RRSP or FHSA. If it is, leave it: taking it out can cost tax or room.",
+      "Confirm your room in CRA My Account and your own records. Going over it costs 1% a month.",
+      "Ask your bank about fees and the maturity date before you move a GIC.",
+      // The importer needs a real date, so the example shows today's
+      `Log both sides here. In Accounts, add the deposit. Then paste the withdrawal under Import, such as "Withdrew $500 from Savings on ${longDate(today)}".`
+    ].forEach((step) => steps.appendChild(makeElement("li", step)));
+    parts.push(makeElement("h3", "Before and after you move it"), steps);
+  }
+
+  if (missing.length > 0) {
+    parts.push(makeElement("p", `Not included, because the room is not filled in: ${missing.join(", ")}.`, "hint"), toRoom("Add contribution room"));
+  } else if (isRoomOld(today)) {
+    parts.push(makeElement("p", "⚠ Your room is from an earlier year. Update it to include this year's new RRSP and FHSA room.", "hint"), toRoom("Update contribution room"));
+  }
+  box.replaceChildren(...parts);
 }
 
 // ----- JSON for Claude skills -----
@@ -4035,6 +4259,8 @@ function buildSnapshot() {
       balances: Object.entries(groupByProduct()).map(([product, list]) => ({ product, balance: summariseProduct(list).newest, lastEntry: lastOf(list).date })),
       ledger: ledger.dim_accounts.filter((item) => !isSample(item.account_id))
     },
+    contributionRoom: { typed: profile && profile.room ? profile.room : null, leftNow: getRoom(today) },
+    moneyMoves: picture && getMoneyMoves(today).moves,
     cashFlow36: picture && {
       startMonth: picture.plan.startMonth,
       assumptions: { inflationPct: picture.plan.inflationPct, returnPct: picture.plan.returnPct, raisePct: profile.income.raisePct },
@@ -4161,6 +4387,9 @@ function getRecentSaving(today) {
 // Where the monthly surplus fits best: an FHSA you already have, then an RRSP
 // or a TFSA depending on your tax bracket, then savings.
 function chooseAccount(info, picture) {
+  // Room typed in the profile, without what the money moves would use
+  const known = (type) => info.room[type] && Math.max(0, info.room[type].left -
+    info.moneyMoves.moves.filter((move) => move.type === type).reduce((total, move) => total + move.amount, 0));
   const { income, planned } = profile;
   const [startYear, startMonth] = picture.plan.startMonth.split("-").map(Number);
   const facts = TAX_FACTS[startYear];
@@ -4172,13 +4401,17 @@ function chooseAccount(info, picture) {
   const roomFor = (type, limit) => {
     const logged = sumAmounts(entries.filter((entry) =>
       entry.product === type && entry.amount > 0 && entry.date.slice(0, 4) === String(startYear)));
-    return Math.floor((limit - logged) / monthsLeft - planned[type]);
+    // When next month is in a new year, the new limit comes on top of the room that is left
+    const total = known(type) === undefined ? limit - logged : known(type) + (startYear > info.year ? limit : 0);
+    return Math.floor(total / monthsLeft - planned[type]);
   };
+  const work = (picture.yours + picture.match.received) / 12;
   const rooms = {
-    FHSA: info.balances.FHSA === undefined ? 0 : roomFor("FHSA", Math.min(facts.fhsaLimit, FHSA_LIFETIME - info.fhsaTotal)),
+    FHSA: info.balances.FHSA === undefined && !info.room.FHSA ? 0 : roomFor("FHSA", Math.min(facts.fhsaLimit, FHSA_LIFETIME - info.fhsaTotal)),
     TFSA: roomFor("TFSA", facts.tfsaLimit),
     // Workplace contributions use RRSP room too
-    RRSP: income.grossAnnual ? roomFor("RRSP", Math.min(facts.rrspLimit, income.grossAnnual * 0.18) - picture.yours - picture.match.received) : 0
+    RRSP: income.grossAnnual ? roomFor("RRSP", Math.min(facts.rrspLimit, income.grossAnnual * 0.18) - picture.yours - picture.match.received) -
+      (info.room.RRSP && startYear === info.year ? Math.ceil(work) : 0) : 0
   };
   const order = isHigherBracket ? ["FHSA", "RRSP", "TFSA"] : ["FHSA", "TFSA", "RRSP"];
   const type = order.find((name) => rooms[name] >= 10);
@@ -4203,6 +4436,8 @@ function getAdviceInfo(today) {
   const sum = sumAmounts;
 
   info.picture = picture;
+  info.room = getRoom(today);
+  info.moneyMoves = getMoneyMoves(today);
   info.returnPct = profile.assumptions.returnPct;
   info.taxRate = picture.tax ? picture.tax.marginalRatePct : EXAMPLE_TAX_RATE;
   info.taxText = picture.tax
@@ -4252,6 +4487,11 @@ function getAdviceInfo(today) {
         left: toCents(Math.max(0, limits[type] - logged)),
         over: toCents(Math.max(0, certain - allowed))
       };
+      const room = info.room[type]; // typed in the profile: better than the yearly limit
+      if (room) {
+        info.limits[type].left = room.left;
+        info.limits[type].over = toCents(Math.max(0, room.over - (type === "RRSP" ? 2000 : 0)));
+      }
     });
   }
   info.overType = LIMITED_TYPES.find((type) => info.limits[type] && info.limits[type].over > 0);
@@ -4464,6 +4704,7 @@ const ADVICE_RULES = [
     action: (info) => `Check your ${info.overType} room before you add any more money to it.`,
     why: (info) => {
       const { limit, olderRoom, over } = info.limits[info.overType];
+      if (info.room[info.overType]) return `The deposits you logged since ${longDate(profile.room.date)} are ${money.format(over)} more than the room in your profile.`;
       return `The deposits you logged in ${info.year} are ${money.format(over)} more than the room this app can see: ` +
         `${money.format(limit)} for ${info.year}` + (olderRoom > 0 ? `, plus ${money.format(olderRoom)} from earlier years.` : ". You may have more room from earlier years.");
     },
@@ -4471,7 +4712,7 @@ const ADVICE_RULES = [
       `Pause new deposits to your ${info.overType}.`,
       "Sign in to CRA My Account and find your room. Compare it with your own records, because CRA figures can be out of date.",
       "If you are over, ask your bank how to take out the extra amount, and check canada.ca for the form to file.",
-      "If you have enough room, add your unused room under Simulator & Ledger, Accounts & Products."
+      "If you have enough room, update your contribution room in your profile."
     ],
     impact: (info) => `The penalty tax is 1% a month on the extra amount. If all of it is over your room and stays there, that is about ${wholeDollars.format(info.limits[info.overType].over * 0.36)} over 36 months.`,
     risks: "Transfers between two accounts of the same type may not use room, but the app counts them as deposits.",
@@ -4495,6 +4736,32 @@ const ADVICE_RULES = [
       : `You need ${wholeDollars.format(info.bufferLeft)} more. Spread over 36 months, that is ${wholeDollars.format(Math.ceil(info.bufferLeft / 36))} a month.`,
     risks: "Cash loses some buying power to inflation, so do not keep much more than you need.",
     source: "Cash buffer check, SOURCES.md, section 8, and the canadian-wealth-tax-optimizer skill, step 3"
+  },
+  {
+    id: "move-money",
+    priority: "High",
+    isCheck: true, // the amounts are always in "Tax-efficient money moves" too
+    when: (info) => info.moneyMoves.moves.some((move) => move.type !== "debt"),
+    action: (info) => {
+      const moves = info.moneyMoves.moves.filter((move) => move.type !== "debt");
+      return `${moveText(moves[0])}.`;
+    },
+    why: (info) => `You have about ${wholeDollars.format(info.moneyMoves.spare)} above three months of essentials, in accounts where interest is taxed, and you have room to shelter it.`,
+    steps: (info) => [
+      ...info.moneyMoves.moves.filter((move) => move.type !== "debt").map((move) => `${moveText(move)}. ${moveReason(move, info.moneyMoves)}`),
+      "First check that the money is not already inside a registered account, and confirm your room in CRA My Account.",
+      "Then choose: leave it as savings or a GIC if you need it within about 3 years, or invest it if you can leave it for 5 to 10 years or more.",
+      "Log the deposit and the withdrawal here."
+    ],
+    impact: (info) => {
+      const sum = (types) => info.moneyMoves.moves.filter((move) => types.includes(move.type)).reduce((total, move) => total + move.saved, 0);
+      const parts = [];
+      if (sum(["FHSA", "RRSP"]) > 0) parts.push(`About ${wholeDollars.format(sum(["FHSA", "RRSP"]))} less income tax, one time.`);
+      if (sum(["TFSA"]) > 0) parts.push(`About ${wholeDollars.format(sum(["TFSA"]) * 3)} less tax on interest over 36 months, at ${EXAMPLE_INTEREST}% interest.`);
+      return parts.join(" ");
+    },
+    risks: "Going over your room costs 1% a month. RRSP withdrawals are taxed, and an FHSA is tax-free only for a first home. A GIC may not allow an early withdrawal.",
+    source: "Account order, SOURCES.md, section 5, and CRA rules (canada.ca)"
   },
   {
     id: "rrsp-deadline",
@@ -4573,7 +4840,9 @@ const ADVICE_RULES = [
     priority: "High",
     when: (info) => info.balances.FHSA !== undefined && info.fhsaLeft > 0,
     action: (info) => `Send your next contributions to your FHSA, up to ${money.format(info.fhsaLeft)}, by December 31, ${info.year}.`,
-    why: (info) => `You logged ${money.format(info.limits.FHSA.logged)} of this year's ${money.format(info.limits.FHSA.limit)} FHSA limit. ` +
+    why: (info) => (info.room.FHSA
+      ? `You have ${money.format(info.room.FHSA.left)} of FHSA room left, from your profile. `
+      : `You logged ${money.format(info.limits.FHSA.logged)} of this year's ${money.format(info.limits.FHSA.limit)} FHSA limit. `) +
       `An FHSA has two tax benefits: contributions lower your taxable income, and withdrawals for a first home are tax-free.`,
     steps: [
       "Confirm your FHSA room in CRA My Account.",
@@ -4608,7 +4877,8 @@ const ADVICE_RULES = [
     when: (info) => info.monthlyOutside > 0 && info.outsideNames.length > 0 && info.limits.TFSA !== undefined && info.limits.TFSA.left > 0,
     action: (info) => `Send your next contributions to a TFSA instead of ${info.outsideNames.join(" and ")}.`,
     why: (info) => `About ${money.format(info.monthlyOutside)} a month went to ${info.outsideNames.join(" and ")}, while ` +
-      `${money.format(info.limits.TFSA.left)} of the ${info.year} TFSA limit does not show in your entries. Outside a registered account, interest is fully taxed.`,
+      (info.room.TFSA ? `you still have ${money.format(info.room.TFSA.left)} of TFSA room. ` : `${money.format(info.limits.TFSA.left)} of the ${info.year} TFSA limit does not show in your entries. `) +
+      `Outside a registered account, interest is fully taxed.`,
     steps: [
       "If that money is already inside a TFSA, nothing needs to change.",
       "Confirm your TFSA room in CRA My Account and your own records.",
@@ -4693,7 +4963,7 @@ function chooseAdvice(info, previous, today) {
       `about ${money.format(info.recentSaving)} saved a month over the last 90 days, your profile, ` +
       `${debts.length === 0 ? "no debts" : `${debts.length} debt${debts.length === 1 ? "" : "s"}`} and your goals. ` +
       "Checked in this order: cash flow and basic buffer, employer match, high-interest debt, then accounts and goals. " +
-      `Tax is an estimate with ${INCOME_TAX.year} rates and basic credits. The app does not know your unused CRA room, family situation or home plans.`,
+      `Tax is an estimate with ${INCOME_TAX.year} rates and basic credits. ${Object.keys(info.room).length > 0 ? "Contribution room is what you typed, less later deposits." : "The app does not know your unused CRA room."} It does not know your family situation or home plans.`,
     source: read(rule.source),
     lastGeneratedDate: today,
     lastGeneratedMonth: today.slice(0, 7)
@@ -5394,7 +5664,7 @@ let isUpdating = false;
 
 // Every part of the page that shows results
 const RESULT_IDS = [
-  "overview", "advice", "pace-hint", "profile-summary", "debt-list", "cash-flow", "opportunities", "tax-facts-note", "performance", "peaks", "history", "macro-heading", "macro-content",
+  "overview", "advice", "pace-hint", "profile-summary", "room-now", "money-moves", "debt-list", "cash-flow", "opportunities", "tax-facts-note", "performance", "peaks", "history", "macro-heading", "macro-content",
   "ledger-tables", "sim-account", "sim-product", "sim-summary", "sim-chart", "sim-table", "sim-notes",
   "sim-problems", "sim-scenarios", "compare-a", "compare-b", "compare-result"
 ];
