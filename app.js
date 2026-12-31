@@ -4335,12 +4335,13 @@ function canGenerateAdvice(savedAdvice, today) {
   return savedAdvice === null || today.slice(0, 7) > savedAdvice.lastGeneratedMonth;
 }
 
-// The owner asked for one extra recommendation in this month only. After it, or in
-// any other month, the normal limit applies.
+// The owner asked for extra recommendations in this month only: one with the latest
+// data, and one more after adding contribution room. In any other month, the normal limit applies.
 const ADVICE_REFRESH_MONTH = "2026-12";
 
 function canRefreshAdvice(savedAdvice, today) {
-  return savedAdvice !== null && !savedAdvice.wasRefreshed &&
+  const hasNewRoom = Boolean(profile && profile.room) && savedAdvice !== null && !savedAdvice.usedRoom;
+  return savedAdvice !== null && (!savedAdvice.wasRefreshed || hasNewRoom) &&
     today.slice(0, 7) === ADVICE_REFRESH_MONTH && savedAdvice.lastGeneratedMonth === ADVICE_REFRESH_MONTH;
 }
 
@@ -4988,6 +4989,7 @@ function generateAdvice() {
     // A refresh replaces this month's advice, so that one does not count as "last time"
     const newAdvice = chooseAdvice(getAdviceInfo(today), isRefresh ? null : advice, today);
     if (isRefresh) newAdvice.wasRefreshed = true;
+    if (profile.room) newAdvice.usedRoom = true;
     save(ADVICE_KEY, newAdvice);
     advice = newAdvice;
   }
@@ -5029,7 +5031,8 @@ function showAdvice() {
   else if (!isReady) {
     const missing = [!goals && "save your retirement goals", !profile && "save your profile", entries.length === 0 && "add at least one entry"].filter(Boolean);
     status = `To get a recommendation, first ${new Intl.ListFormat("en-CA").format(missing)}.`;
-  } else if (isRefresh) status = "You can refresh this month's recommendation once. Save your latest profile, debts and entries first: the one below will be replaced.";
+  } else if (isRefresh) status = (advice.wasRefreshed ? "You added your contribution room, so you can refresh this month's recommendation once more." : "You can refresh this month's recommendation once.") +
+    " Save your latest profile, debts and entries first: the one below will be replaced.";
   else if (advice) status = "A new recommendation is available. The one below is from an earlier month.";
 
   const button = makeButton(isRefresh ? "Refresh with my latest data" : "Generate Recommendation", generateAdvice, "");
