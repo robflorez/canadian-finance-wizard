@@ -581,8 +581,20 @@ function deleteEntry(entry) {
 
   entries = entries.filter((other) => other.id !== entry.id);
   save(ENTRIES_KEY, entries);
+  if (editingEntryId === entry.id) stopEditingEntry();
   byId("entry-message").textContent = "";
   showEverything();
+}
+
+// The Edit and Delete buttons of one row
+function makeEntryButtons(entry) {
+  const buttons = makeElement("div", undefined, "row-buttons");
+  const edit = makeElement("button", "Edit", "secondary small");
+  edit.type = "button";
+  edit.setAttribute("aria-label", `Edit ${entry.product} entry from ${entry.date}`);
+  edit.addEventListener("click", () => startEditingEntry(entry));
+  buttons.append(edit, makeDeleteButton(entry));
+  return buttons;
 }
 
 function makeDeleteButton(entry) {
@@ -598,7 +610,7 @@ function showHistory() {
   container.replaceChildren();
 
   if (entries.length === 0) {
-    container.appendChild(makeElement("p", "No entries yet.", "hint"));
+    container.appendChild(makeElement("p", "No entries yet. Use \"Add a contribution\" or \"Import a statement or screenshot\" above to add your first one.", "hint"));
     return;
   }
 
@@ -608,7 +620,7 @@ function showHistory() {
       entry.product,
       entry.amount === 0 ? "Balance only" : (entry.amount >= SIGNIFICANT_AMOUNT ? "🔥 " : "") + money.format(entry.amount),
       entry.previousBalance === null ? "—" : money.format(entry.previousBalance),
-      makeDeleteButton(entry)
+      makeEntryButtons(entry)
     ]
   }));
 
@@ -620,6 +632,7 @@ function showEverything() {
   showPerformance();
   showPeaks();
   showHistory();
+  showAdvice();
 }
 
 // ---------- Retirement goals form ----------
@@ -650,21 +663,72 @@ byId("goal-form").addEventListener("submit", (event) => {
   byId("goal-message").textContent = "Goals saved.";
   showOpportunities(); // the inflation rate may have changed
   showPerformance();
+  showAdvice(); // advice needs saved goals
 });
 
 // ---------- Contribution form ----------
 
+let editingEntryId = null; // the entry being edited, or null when adding a new one
+
 // Show the custom label box only when "Other" is selected
-byId("entry-product").addEventListener("change", () => {
+function showCustomLabel() {
   const isCustom = byId("entry-product").value === "custom";
   byId("custom-label").hidden = !isCustom;
   byId("custom-product").required = isCustom;
+}
+byId("entry-product").addEventListener("change", showCustomLabel);
+
+// Put an entry in the form, so it can be changed
+function startEditingEntry(entry) {
+  editingEntryId = entry.id;
+  const options = [...byId("entry-product").options].map((option) => option.value);
+  const isCustom = entry.product === "custom" || !options.includes(entry.product);
+  byId("entry-product").value = isCustom ? "custom" : entry.product;
+  byId("custom-product").value = isCustom ? entry.product : "";
+  showCustomLabel();
+  byId("entry-date").value = entry.date;
+  byId("entry-amount").value = entry.amount;
+  byId("entry-balance").value = entry.previousBalance ?? "";
+
+  // Imported withdrawals are negative, and "Balance only" entries are 0
+  if (entry.amount <= 0) byId("entry-amount").removeAttribute("min");
+  else byId("entry-amount").min = "0.01";
+  byId("amount-hint").hidden = entry.amount > 0;
+  if (entry.previousBalance < 0) byId("entry-balance").removeAttribute("min"); // an overdraft
+  else byId("entry-balance").min = "0";
+
+  byId("entry-title").textContent = "Edit entry";
+  byId("entry-submit").textContent = "Save changes";
+  byId("entry-cancel").hidden = false;
+  byId("entry-message").textContent = "";
+  byId("entry-title").scrollIntoView({ block: "center" });
+  byId("entry-date").focus({ preventScroll: true });
+}
+
+// Go back to adding new entries
+function stopEditingEntry() {
+  editingEntryId = null;
+  byId("entry-form").reset();
+  byId("entry-date").value = todayLocal();
+  showCustomLabel();
+  byId("entry-amount").min = "0.01";
+  byId("entry-balance").min = "0";
+  byId("amount-hint").hidden = true;
+  byId("entry-title").textContent = "Add a contribution";
+  byId("entry-submit").textContent = "Add entry";
+  byId("entry-cancel").hidden = true;
+}
+
+byId("entry-cancel").addEventListener("click", () => {
+  stopEditingEntry();
+  byId("entry-message").textContent = "Nothing was changed.";
 });
 
 // "rrsp", "RRSP" and "Rrsp" should all count as the same product
 function matchExistingName(name) {
   const options = [...byId("entry-product").options].map((option) => option.value);
-  const known = options.concat(entries.map((entry) => entry.product));
+  // Skip the entry being edited, so the capitals in its own label can be corrected
+  const known = options.concat(entries.filter((entry) => entry.id !== editingEntryId).map((entry) => entry.product));
   return known.find((other) => other !== "custom" && other.toLowerCase() === name.toLowerCase()) || name;
 }
 
@@ -682,14 +746,32 @@ byId("entry-form").addEventListener("submit", (event) => {
   }
 
   const balanceText = byId("entry-balance").value;
-
-  entries.push({
-    id: Date.now(),
+  const values = {
     date: byId("entry-date").value,
     product: product,
     amount: Number(byId("entry-amount").value),
     previousBalance: balanceText === "" ? null : Number(balanceText)
-  });
+  };
+  if (values.amount === 0 && values.previousBalance === null) {
+    byId("entry-message").textContent = "An amount of 0 needs a previous balance.";
+    return;
+  }
+
+  if (editingEntryId !== null) {
+    const id = editingEntryId;
+    // The entry may have been deleted on another device while the form was open
+    const wasFound = entries.some((entry) => entry.id === id);
+    if (wasFound) {
+      entries = entries.map((entry) => (entry.id === id ? { ...entry, ...values } : entry));
+      save(ENTRIES_KEY, entries);
+    }
+    stopEditingEntry();
+    byId("entry-message").textContent = wasFound ? "Changes saved." : "This entry no longer exists, so nothing was changed.";
+    showEverything();
+    return;
+  }
+
+  entries.push({ id: Date.now(), ...values });
   save(ENTRIES_KEY, entries);
 
   // Clear the amounts but keep the date and product for the next entry
@@ -3259,13 +3341,438 @@ new ResizeObserver(() => {
   drawChart();
 }).observe(byId("sim-chart"));
 
+// ---------- Personalized Advice ----------
+//
+// Picks one "best next action" with fixed rules, from what is already saved
+// (see specs/006/spec.md). The same data and date always give the same advice.
+//
+// Once per calendar month: the advice is saved with its month, such as "2026-12".
+// A new one is allowed only when today's month comes after the saved month.
+
+const ADVICE_KEY = "cfw_advice_v1";
+
+const ADVICE_FIELDS = {
+  "ruleId": "text",
+  "priority": PRIORITY_ORDER,
+  "action": "text",
+  "why": "text",
+  "steps": (value) => (Array.isArray(value) && value.length > 0 && value.every((step) => typeof step === "string") ? "" : "must be a list of text"),
+  "impact": "text",
+  "risks": "text",
+  "basis": "text",
+  "source": "text",
+  "lastGeneratedDate": "date",
+  "lastGeneratedMonth": (value) => (/^\d{4}-(0[1-9]|1[0-2])$/.test(value) ? "" : "must be a month like 2026-12")
+};
+
+// Assumptions used for estimates. Every card that uses one says so.
+const ADVICE_RETURN = 5;            // % a year after fees, a cautious mix of investments
+const ADVICE_RETURN_RANGE = [3, 7]; // SOURCES.md uses about 7% for stocks alone
+const EXAMPLE_TAX_RATE = 30;        // % marginal tax rate, only an example
+const EXAMPLE_INTEREST = 3;         // % a year, only an example
+const FHSA_LIFETIME = 40000;
+
+// ----- Dates -----
+
+function longDate(text) {
+  return toLocalDate(text).toLocaleDateString("en-CA", { dateStyle: "long" });
+}
+
+// "2026-12" gives "2027-01-01"
+function firstOfNextMonth(monthText) {
+  const [year, month] = monthText.split("-").map(Number);
+  return month === 12 ? `${year + 1}-01-01` : `${year}-${String(month + 1).padStart(2, "0")}-01`;
+}
+
+// "YYYY-MM" text can be compared directly: later months are "larger"
+function canGenerateAdvice(savedAdvice, today) {
+  return savedAdvice === null || today.slice(0, 7) > savedAdvice.lastGeneratedMonth;
+}
+
+// ----- Reading the numbers -----
+
+// The first entry of a product with no previous balance is probably money that
+// was already there, so it does not count as monthly saving.
+function findOpeningIds() {
+  return Object.values(groupByProduct())
+    .filter((list) => list[0].previousBalance === null)
+    .map((list) => list[0].id);
+}
+
+// The value of a savings plan in today's dollars
+function valueInTodaysDollars(info, monthly, returnPct) {
+  const result = runSimulation({
+    account_type: "Savings", // no contribution limit
+    initial_pv: Math.min(Math.max(0, info.savedForGoal), MOST_MONEY),
+    monthly_pmt: Math.min(monthly, 10000000),
+    years: Math.min(info.yearsLeft, 60),
+    nominal_return_pct: returnPct,
+    mer_pct: 0,
+    inflation_pct: goals.inflationRate,
+    carryforward_room: 0,
+    start_year: info.year
+  }, []);
+  return lastOf(result.yearly).totalRealFV;
+}
+
+// Everything the rules need to know
+function getAdviceInfo(today) {
+  const info = getOpportunityInfo();
+  const openingIds = findOpeningIds();
+  const sum = (list) => toCents(list.reduce((total, entry) => total + entry.amount, 0));
+
+  // Saving in the last 90 days. Chequing is left out: pay and bills pass through it.
+  info.recent = entries.filter((entry) => {
+    const age = daysBetween(entry.date, today);
+    return age >= 0 && age < 90 && entry.product !== "Chequing" && !openingIds.includes(entry.id);
+  });
+  info.monthlySaving = toCents(Math.max(0, sum(info.recent)) / 3);
+
+  // Saving that went outside the registered accounts
+  const outside = info.recent.filter((entry) => !LIMITED_TYPES.includes(entry.product));
+  info.monthlyOutside = toCents(Math.max(0, sum(outside)) / 3);
+  info.outsideNames = [...new Set(outside.filter((entry) => entry.amount > 0).map((entry) => entry.product))];
+
+  // This year's new limits, compared with the deposits logged this year
+  info.limits = {};
+  if (info.facts) {
+    const limits = { TFSA: info.facts.tfsaLimit, FHSA: info.facts.fhsaLimit, RRSP: info.facts.rrspLimit };
+    LIMITED_TYPES.forEach((type) => {
+      const deposits = entries.filter((entry) =>
+        entry.product === type && entry.amount > 0 && entry.date.slice(0, 4) === String(info.year));
+      const logged = sum(deposits);
+      const certain = sum(deposits.filter((entry) => !openingIds.includes(entry.id)));
+      // Unused room typed in the ledger. Sample accounts do not count.
+      const olderRoom = Math.max(0, ...ledger.dim_accounts
+        .filter((item) => item.type === type && !isSample(item.account_id))
+        .map((item) => item.carryforward_room));
+      // The CRA allows 2,000 extra in an RRSP before the penalty tax starts
+      const allowed = limits[type] + olderRoom + (type === "RRSP" ? 2000 : 0);
+      info.limits[type] = {
+        limit: limits[type],
+        logged,
+        olderRoom,
+        left: toCents(Math.max(0, limits[type] - logged)),
+        over: toCents(Math.max(0, certain - allowed))
+      };
+    });
+  }
+  info.overType = LIMITED_TYPES.find((type) => info.limits[type] && info.limits[type].over > 0);
+  info.fhsaTotal = sum(entries.filter((entry) => entry.product === "FHSA" && entry.amount > 0));
+  info.fhsaLeft = info.limits.FHSA ? toCents(Math.max(0, Math.min(info.limits.FHSA.left, FHSA_LIFETIME - info.fhsaTotal))) : 0;
+
+  // Progress to the retirement goal
+  info.cashSavings = Math.max(0, info.balances.Chequing || 0) + Math.max(0, info.balances.Savings || 0);
+  info.savedForGoal = toCents(Object.entries(info.balances)
+    .filter(([name]) => name !== "Chequing")
+    .reduce((total, [, balance]) => total + balance, 0));
+  info.yearsLeft = Math.max(1, goals.retirementAge - goals.currentAge);
+  info.projected = valueInTodaysDollars(info, info.monthlySaving, ADVICE_RETURN);
+  info.projectedRange = ADVICE_RETURN_RANGE.map((rate) => valueInTodaysDollars(info, info.monthlySaving, rate));
+
+  // What each extra $1,000 a month would add, then how much is needed to close the gap
+  const perThousand = valueInTodaysDollars(info, info.monthlySaving + 1000, ADVICE_RETURN) - info.projected;
+  info.perHundred = perThousand / 10;
+  info.gap = Math.max(0, goals.targetAmount - info.projected);
+  info.extraNeeded = Math.ceil(info.gap / perThousand * 1000);
+  // A first step of 10%, unless less is enough
+  info.step = Math.min(info.extraNeeded, Math.max(10, Math.ceil(info.monthlySaving * 0.1)));
+  info.stepAdds = toCents(info.step * perThousand / 1000);
+
+  info.behindNames = info.behindInflation.filter((name) => name !== "Chequing");
+  return info;
+}
+
+// ----- Texts used by several rules -----
+
+const wholeDollars = new Intl.NumberFormat("en-CA", { style: "currency", currency: "CAD", maximumFractionDigits: 0 });
+
+function goalText(info) {
+  const [low, high] = info.projectedRange.map((value) => wholeDollars.format(value));
+  return `At ${wholeDollars.format(info.monthlySaving)} a month, you could have about ${wholeDollars.format(info.projected)} in ` +
+    `${info.yearsLeft} year${info.yearsLeft === 1 ? "" : "s"}, in today's dollars (${low} to ${high} if returns are ` +
+    `${ADVICE_RETURN_RANGE[0]}% or ${ADVICE_RETURN_RANGE[1]}% instead of ${ADVICE_RETURN}%). Your target is ${wholeDollars.format(goals.targetAmount)}.`;
+}
+
+function taxExample(amount) {
+  return money.format(amount * EXAMPLE_TAX_RATE / 100);
+}
+
+// ----- The rules -----
+//
+// Checked from top to bottom. The first one whose "when" is true is used.
+// The order follows SOURCES.md, section 5: safety first, then deadlines,
+// registered accounts, and the long-term goal.
+//   isCheck - asks you to check something, so it is not repeated two months in a row
+
+const ADVICE_RULES = [
+  {
+    id: "over-limit",
+    priority: "High",
+    when: (info) => info.overType !== undefined,
+    action: (info) => `Check your ${info.overType} room before you add any more money to it.`,
+    why: (info) => {
+      const { limit, olderRoom, over } = info.limits[info.overType];
+      return `The deposits you logged in ${info.year} are ${money.format(over)} more than the room this app can see: ` +
+        `${money.format(limit)} for ${info.year}` + (olderRoom > 0 ? `, plus ${money.format(olderRoom)} from earlier years.` : ". You may have more room from earlier years.");
+    },
+    steps: (info) => [
+      `Pause new deposits to your ${info.overType}.`,
+      "Sign in to CRA My Account and find your room. Compare it with your own records, because CRA figures can be out of date.",
+      "If you are over, ask your bank how to take out the extra amount, and check canada.ca for the form to file.",
+      "If you have enough room, add your unused room under Simulator & Ledger, Accounts & Products."
+    ],
+    impact: (info) => `The penalty tax is 1% a month on the extra amount. If all of it is over your room, that is about ${money.format(info.limits[info.overType].over / 100)} a month.`,
+    risks: "Transfers between two accounts of the same type may not use room, but the app counts them as deposits.",
+    source: "CRA contribution limits (canada.ca), listed in SOURCES.md, Tier 1"
+  },
+  {
+    id: "cash-buffer",
+    priority: "High",
+    isCheck: true,
+    when: (info) => info.cashSavings === 0,
+    action: "Make sure you have an emergency fund of 3 to 6 months of essential expenses.",
+    why: "You have no money logged in Chequing or Savings. Without cash you can reach quickly, a surprise bill could force you to sell investments or borrow.",
+    steps: [
+      "Add up one month of essentials: housing, food, transport, insurance and minimum debt payments.",
+      "Multiply by 3. Use 6 if your income is less steady.",
+      "If you already have this money, log it here as Savings.",
+      "If not, set up an automatic transfer to a savings account on payday, before you add to investments."
+    ],
+    impact: "Protects your plan: a $2,000 surprise on a 20% credit card costs about $400 in interest over a year.",
+    risks: "Cash loses some buying power to inflation, so do not keep much more than you need.",
+    source: "Cash buffer check, SOURCES.md, section 8, and the canadian-wealth-tax-optimizer skill, step 3"
+  },
+  {
+    id: "rrsp-deadline",
+    priority: "High",
+    when: (info) => info.beforeRrspDeadline && info.balances.RRSP !== undefined,
+    action: (info) => `Decide on your RRSP contribution for ${info.year - 1} before ` +
+      (info.facts && info.facts.rrspDeadline ? `${longDate(info.facts.rrspDeadline)}.` : "the deadline, about March 1."),
+    why: (info) => `You have an RRSP with ${money.format(info.balances.RRSP)}. Contributions made before the deadline can still lower your ${info.year - 1} income tax.`,
+    steps: [
+      "Find your deduction limit in CRA My Account or on your latest Notice of Assessment.",
+      "Compare your tax rate now with the rate you expect in retirement. An RRSP helps most when today's rate is higher.",
+      "If it fits, contribute before the deadline and keep the receipt.",
+      "Plan to save any tax refund instead of spending it."
+    ],
+    impact: `Each $1,000 you contribute could save about ${taxExample(1000)} in tax, using an example tax rate of ${EXAMPLE_TAX_RATE}%.`,
+    risks: "Withdrawals are taxed as income. Going over your limit can lead to a penalty tax.",
+    source: "CRA RRSP rules (canada.ca) and RRSP or TFSA order, SOURCES.md, section 5"
+  },
+  {
+    id: "start-saving",
+    priority: "High",
+    when: (info) => info.monthlySaving === 0,
+    action: "Set up one automatic transfer to your savings or investments for the day after payday.",
+    why: (info) => "Your entries show no regular saving in the last 90 days, after withdrawals. " +
+      (info.gap > 0 ? goalText(info) : "Your balances may still reach your target, but regular saving makes that safer."),
+    steps: [
+      "Choose an amount that still leaves room for bills and debt payments. A small amount is fine.",
+      "In your bank's app, schedule it for the day after payday.",
+      "Log each contribution here, with the account's value just before it."
+    ],
+    impact: (info) => `Each $100 a month could add about ${wholeDollars.format(info.perHundred)} by age ${goals.retirementAge}, in today's dollars, at ${ADVICE_RETURN}% a year.`,
+    risks: "Returns are not guaranteed. The first entry of each product is read as an opening balance, not as saving.",
+    source: "Savings discipline, SOURCES.md, Tier 3 (The Wealthy Barber Returns)"
+  },
+  {
+    id: "fhsa-room",
+    priority: "High",
+    when: (info) => info.balances.FHSA !== undefined && info.fhsaLeft > 0,
+    action: (info) => `Send your next contributions to your FHSA, up to ${money.format(info.fhsaLeft)}, by December 31, ${info.year}.`,
+    why: (info) => `You logged ${money.format(info.limits.FHSA.logged)} of this year's ${money.format(info.limits.FHSA.limit)} FHSA limit. ` +
+      `An FHSA has two tax benefits: contributions lower your taxable income, and withdrawals for a first home are tax-free.`,
+    steps: [
+      "Confirm your FHSA room in CRA My Account.",
+      "Decide how much you can add without using your emergency fund.",
+      "Make the deposit before December 31. The RRSP's extra 60 days do not apply to an FHSA.",
+      "Log it here."
+    ],
+    impact: (info) => `Using all ${money.format(info.fhsaLeft)} could save about ${taxExample(info.fhsaLeft)} in tax, using an example tax rate of ${EXAMPLE_TAX_RATE}%.`,
+    risks: "Money taken out for anything except a qualifying first home is taxed. It can move to an RRSP without tax.",
+    source: "CRA FHSA rules (canada.ca) and account order, SOURCES.md, section 5"
+  },
+  {
+    id: "idle-cash",
+    priority: "Medium",
+    when: (info) => info.chequingIsLargest && goals.inflationRate > 0,
+    action: "Move the money you do not need for bills out of chequing.",
+    why: (info) => `Chequing is your largest balance, at ${money.format(info.balances.Chequing)}. It usually pays little or no interest.`,
+    steps: [
+      "Add up this month's bills and a cushion, and leave that in chequing.",
+      "Keep 3 to 6 months of essential expenses in a savings account.",
+      "Send the rest to a TFSA, if you have room and will not need it soon.",
+      "Log each move here."
+    ],
+    impact: (info) => `At your inflation rate of ${goals.inflationRate}%, this balance loses about ${money.format(info.balances.Chequing * goals.inflationRate / 100)} of buying power in a year.`,
+    risks: "Leave enough to avoid overdraft fees. Investments can go down, so keep money you need soon in savings.",
+    source: "Cash drag check, SOURCES.md, section 5"
+  },
+  {
+    id: "tfsa-redirect",
+    priority: "Medium",
+    when: (info) => info.monthlyOutside > 0 && info.outsideNames.length > 0 && info.limits.TFSA !== undefined && info.limits.TFSA.left > 0,
+    action: (info) => `Send your next contributions to a TFSA instead of ${info.outsideNames.join(" and ")}.`,
+    why: (info) => `About ${money.format(info.monthlyOutside)} a month went to ${info.outsideNames.join(" and ")}, while ` +
+      `${money.format(info.limits.TFSA.left)} of the ${info.year} TFSA limit does not show in your entries. Outside a registered account, interest is fully taxed.`,
+    steps: [
+      "If that money is already inside a TFSA, nothing needs to change.",
+      "Confirm your TFSA room in CRA My Account and your own records.",
+      "Open a TFSA savings account or GIC, or use the TFSA you have, and point your automatic transfer to it.",
+      "If your tax rate is higher now than you expect in retirement, compare with an RRSP first."
+    ],
+    impact: (info) => `One year of this saving earning ${EXAMPLE_INTEREST}% would keep about ${taxExample(Math.min(info.monthlyOutside * 12, info.limits.TFSA.left) * EXAMPLE_INTEREST / 100)} more a year, ` +
+      `using an example tax rate of ${EXAMPLE_TAX_RATE}%. The benefit grows with your balance.`,
+    risks: "Going over your TFSA room leads to a penalty tax. Money you take out gives you that room back only on January 1.",
+    source: "CRA TFSA rules (canada.ca) and account order, SOURCES.md, section 5"
+  },
+  {
+    id: "goal-gap",
+    priority: "Medium",
+    when: (info) => info.gap > 0,
+    action: (info) => `Raise your monthly saving by ${wholeDollars.format(info.step)}, from ${wholeDollars.format(info.monthlySaving)} to ${wholeDollars.format(info.monthlySaving + info.step)}.`,
+    why: goalText,
+    steps: [
+      "Check your last two months of spending for something you can reduce.",
+      "Raise your automatic transfer by this amount, or by what you can afford.",
+      "Raise it again with your next pay increase.",
+      "If you cannot save more, consider a later retirement age or a different target."
+    ],
+    impact: (info) => `This step could add about ${wholeDollars.format(info.stepAdds)} by age ${goals.retirementAge}, in today's dollars. ` +
+      `Closing the whole gap would take about ${wholeDollars.format(info.extraNeeded)} more a month, at ${ADVICE_RETURN}% a year.`,
+    risks: "This is an estimate, not a promise. It leaves out CPP, OAS, workplace pensions and tax, which can change how much you need.",
+    source: "Savings rates and real returns, SOURCES.md, sections 7 and 8"
+  },
+  {
+    id: "behind-inflation",
+    priority: "Medium",
+    isCheck: true,
+    when: (info) => info.behindNames.length > 0,
+    action: (info) => `Review the rate or fees of ${info.behindNames.join(" and ")}.`,
+    why: (info) => `Based on the balances you logged, ${info.behindNames.join(" and ")} grew no faster than your inflation rate of ${goals.inflationRate}% a year.`,
+    steps: [
+      "Find the interest rate, or the fee (called the MER for funds), on your statement.",
+      "Compare it with similar products.",
+      "Check for transfer fees, penalties and taxes before you change anything."
+    ],
+    impact: "Every 1% less in fees keeps about $10 more a year for each $1,000 you hold.",
+    risks: "A few months is too short to judge an investment. Selling after a drop can lock in a loss.",
+    source: "Fee and real return checks, SOURCES.md, section 5"
+  },
+  {
+    id: "stay-on-track",
+    priority: "Low",
+    when: () => true,
+    action: "Keep your current plan, and update your balances this month.",
+    why: goalText,
+    steps: [
+      "Look up what each account is worth today.",
+      "Type that value in \"Previous balance\" with your next contribution.",
+      "Check that your goals and inflation rate are still right."
+    ],
+    impact: "Up-to-date balances make next month's recommendation more accurate.",
+    risks: "Returns are not guaranteed, and results can fall behind the plan in some years.",
+    source: "Progress tracking, SOURCES.md, sections 7 and 9"
+  }
+];
+
+// Choose the advice for today. "previous" is last time's advice, or null.
+function chooseAdvice(info, previous, today) {
+  const rule = ADVICE_RULES.find((item) =>
+    item.when(info) && !(item.isCheck && previous && previous.ruleId === item.id));
+  // Some texts are functions, because they include amounts or names
+  const read = (text) => (typeof text === "function" ? text(info) : text);
+  return {
+    ruleId: rule.id,
+    priority: rule.priority,
+    action: read(rule.action),
+    why: read(rule.why),
+    steps: read(rule.steps),
+    impact: read(rule.impact),
+    risks: read(rule.risks),
+    basis: `Based on ${entries.length} ${entries.length === 1 ? "entry" : "entries"}: ${money.format(info.savedForGoal)} outside chequing, ` +
+      `about ${money.format(info.monthlySaving)} saved a month over the last 90 days, and your goals. ` +
+      "The app does not know your income, province, debts or employer benefits. If your employer matches contributions, or you have high-interest debt, take care of those first.",
+    source: read(rule.source),
+    lastGeneratedDate: today,
+    lastGeneratedMonth: today.slice(0, 7)
+  };
+}
+
+// ----- Saving and showing -----
+
+// Damaged advice counts as none, so it cannot block the button
+function loadAdvice() {
+  const saved = load(ADVICE_KEY, null);
+  return saved !== null && checkFields(saved, ADVICE_FIELDS, "").length === 0 ? saved : null;
+}
+
+let advice = loadAdvice();
+
+function generateAdvice() {
+  const today = todayLocal();
+  advice = loadAdvice(); // another tab may have made one already
+  if (canGenerateAdvice(advice, today) && entries.length > 0 && goals) {
+    const newAdvice = chooseAdvice(getAdviceInfo(today), advice, today);
+    save(ADVICE_KEY, newAdvice);
+    advice = newAdvice;
+  }
+  showAdvice();
+  const card = byId("advice").querySelector(".advice-card");
+  if (card) card.focus();
+}
+
+function makeAdviceCard() {
+  const card = makeElement("div", undefined, "macro-card advice-card");
+  card.tabIndex = -1; // lets the page move the focus here after the click
+  const steps = makeElement("ol");
+  advice.steps.forEach((step) => steps.appendChild(makeElement("li", step)));
+
+  const heading = makeElement("h3", "Your best next action");
+  heading.appendChild(makeElement("span", `${advice.priority} priority`, `priority ${advice.priority.toLowerCase()}`));
+  card.append(
+    heading,
+    makeElement("p", advice.action, "big"),
+    makeElement("h4", "Why it matters now"), makeElement("p", advice.why),
+    makeElement("h4", "How to do it"), steps,
+    makeElement("h4", "Estimated impact"), makeElement("p", advice.impact),
+    makeElement("h4", "Risks and limitations"), makeElement("p", advice.risks),
+    makeElement("h4", "What this is based on"), makeElement("p", advice.basis),
+    makeElement("p", `Source: ${advice.source}`, "hint"),
+    makeElement("p", `Generated: ${longDate(advice.lastGeneratedDate)} · Next refresh: ${longDate(firstOfNextMonth(advice.lastGeneratedMonth))}`, "advice-dates")
+  );
+  return card;
+}
+
+function showAdvice() {
+  const isUnlocked = canGenerateAdvice(advice, todayLocal());
+  const isReady = entries.length > 0 && goals !== null;
+
+  let status = "You can get one new recommendation each calendar month.";
+  if (!isUnlocked) status = `You have this month's recommendation. Next recommendation available on ${longDate(firstOfNextMonth(advice.lastGeneratedMonth))}.`;
+  else if (!isReady) {
+    const missing = [!goals && "save your retirement goals", entries.length === 0 && "add at least one entry"].filter(Boolean);
+    status = `To get a recommendation, first ${missing.join(" and ")}.`;
+  } else if (advice) status = "A new recommendation is available. The one below is from an earlier month.";
+
+  const button = makeButton("Generate Recommendation", generateAdvice, "");
+  button.disabled = !isUnlocked || !isReady;
+  byId("advice").replaceChildren(button, makeElement("p", status, "message"), ...(advice ? [makeAdviceCard()] : []));
+}
+
+// A phone can keep the app open for days, so check the month again when it comes back
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) showAdvice();
+});
+
 // ---------- Backup and restore ----------
 //
 // Everything is saved in this browser only, so a backup file is the way to keep
 // a copy, or to move your data to another device (see specs/004/spec.md).
 
 const LAST_UPDATE_KEY = "cfw_last_update";
-const BACKUP_KEYS = [ENTRIES_KEY, GOALS_KEY, INSIGHTS_KEY, LEDGER_KEY];
+const BACKUP_KEYS = [ENTRIES_KEY, GOALS_KEY, INSIGHTS_KEY, LEDGER_KEY, ADVICE_KEY];
 
 const ENTRY_FIELDS = {
   "id": (value) => (typeof value === "string" || Number.isFinite(value) ? "" : "is missing"),
@@ -3289,6 +3796,7 @@ function checkSavedValue(key, value) {
   }
   if (key === GOALS_KEY) return checkFields(value, GOALS_FIELDS, "Goals: ");
   if (key === INSIGHTS_KEY) return checkInsights(value).map((problem) => `Insights: ${problem}`);
+  if (key === ADVICE_KEY) return checkFields(value, ADVICE_FIELDS, "Advice: ");
   if (typeof value !== "object" || value === null) return ["The ledger is not valid."];
   return checkStore(value).map((problem) => `Ledger: ${problem}`);
 }
@@ -3439,6 +3947,7 @@ function useAccountData(text, version) {
   goals = null;
   insights = null;
   ledger = emptyLedger();
+  advice = null;
   readAllSavedData();
   fillGoalsForm();
   showEverything();
@@ -3699,7 +4208,7 @@ let isUpdating = false;
 
 // Every part of the page that shows results
 const RESULT_IDS = [
-  "opportunities", "tax-facts-note", "performance", "peaks", "history", "macro-heading", "macro-content",
+  "advice", "opportunities", "tax-facts-note", "performance", "peaks", "history", "macro-heading", "macro-content",
   "ledger-tables", "sim-account", "sim-product", "sim-summary", "sim-chart", "sim-table", "sim-notes",
   "sim-problems", "sim-scenarios", "compare-a", "compare-b", "compare-result"
 ];
@@ -3708,9 +4217,9 @@ const RESULT_IDS = [
 function rememberResults() {
   const parts = RESULT_IDS.map((id) => ({ element: byId(id), children: [...byId(id).childNodes], value: byId(id).value }));
   const isHidden = byId("sim-results").hidden;
-  const data = { entries, goals, insights, ledger, chartData };
+  const data = { entries, goals, insights, ledger, advice, chartData };
   return () => {
-    ({ entries, goals, insights, ledger, chartData } = data);
+    ({ entries, goals, insights, ledger, advice, chartData } = data);
     parts.forEach(({ element, children, value }) => {
       element.replaceChildren(...children);
       if (value !== undefined) element.value = value;
@@ -3742,6 +4251,7 @@ function readAllSavedData() {
   entries = readSavedAgain(ENTRIES_KEY, "entries", entries) ?? [];
   goals = readSavedAgain(GOALS_KEY, "goals", goals);
   if (!insightsAreSample) insights = readSavedAgain(INSIGHTS_KEY, "insights", insights);
+  advice = readSavedAgain(ADVICE_KEY, "advice details", advice);
   const savedLedger = readSavedAgain(LEDGER_KEY, "ledger items", ledger) ?? emptyLedger();
   ledger = { ...savedLedger, dim_tax_rules: addMissingRules(savedLedger.dim_tax_rules) };
 }

@@ -430,6 +430,40 @@ tr.total td {
   background: var(--accent);
 }
 
+/* Personalized Advice */
+.advice-card {
+  padding: 24px;
+}
+
+.advice-card h3 {
+  margin: 0;
+  font-size: 1rem;
+  color: var(--muted);
+}
+
+.advice-card h4 {
+  margin: 16px 0 0;
+  color: var(--accent);
+}
+
+.advice-card p,
+.advice-card ol {
+  max-width: 75ch;
+}
+
+.advice-card ol {
+  margin: 4px 0 0;
+  padding-left: 20px;
+}
+
+.advice-card .hint {
+  margin-top: 16px;
+}
+
+.advice-dates {
+  font-weight: 600;
+}
+
 /* Macro & Affordability */
 .macro > summary {
   cursor: pointer;
@@ -806,6 +840,29 @@ dialog.wide-dialog {
 
   .sign-in {
     margin: 16px;
+  }
+
+  /* Edit and Delete stay in view while the history table scrolls sideways */
+  #history td:last-child {
+    position: sticky;
+    right: 0;
+    background: var(--background);
+  }
+
+  #history .row-buttons {
+    flex-direction: column;
+  }
+
+  /* Tighter, so the date, product, amount and buttons fit side by side */
+  #history th,
+  #history td {
+    padding: 10px 4px;
+    font-size: 0.8rem;
+  }
+
+  #history .row-buttons button {
+    padding: 2px 8px;
+    font-size: 0.8rem;
   }
 
   .save-bar button {
