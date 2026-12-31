@@ -269,14 +269,148 @@
       </details>
     </section>
 
+    <!-- Income, employer match, plans and debts. Used by the cash flow and the advice. -->
+    <section class="card wide">
+      <h2>Profile &amp; Benefits</h2>
+      <p class="hint">
+        Used for your cash flow and advice. It is saved in this browser, and in your own account if you are signed in.
+      </p>
+      <form id="profile-form" novalidate>
+        <h3>Income and living costs</h3>
+        <div class="sim-fields">
+          <label>Province or territory
+            <select id="p-province"></select>
+          </label>
+          <label>Yearly pay before tax ($)
+            <input type="number" id="p-gross" min="0" step="any">
+            <small>Needed for your tax rate and for a match based on salary.</small>
+          </label>
+          <label>You are paid
+            <select id="p-frequency">
+              <option value="52">Every week</option>
+              <option value="26" selected>Every two weeks</option>
+              <option value="24">Twice a month</option>
+              <option value="12">Every month</option>
+            </select>
+          </label>
+          <label>Monthly take-home pay ($, optional)
+            <input type="number" id="p-net" min="0" step="any">
+            <small>More accurate than our estimate, if you know it.</small>
+          </label>
+          <label>Monthly living expenses ($)
+            <input type="number" id="p-expenses" min="0" step="any">
+            <small>Housing, food, transport, insurance. Leave out debt payments.</small>
+          </label>
+          <label>Expected raise (% a year)
+            <input type="number" id="p-raise" value="0" step="any">
+          </label>
+          <label>Yearly bonus after tax ($)
+            <input type="number" id="p-bonus" value="0" min="0" step="any">
+          </label>
+          <label>Bonus month
+            <select id="p-bonus-month"></select>
+          </label>
+        </div>
+
+        <h3>Employer match</h3>
+        <label class="check"><input type="checkbox" id="p-match">My employer matches RRSP, DPSP or pension contributions</label>
+        <div id="match-fields" class="sim-fields" hidden>
+          <label>Employer adds (% of what you put in)
+            <input type="number" id="p-match-rate" min="0" step="any">
+            <small>100 means dollar for dollar.</small>
+          </label>
+          <label>Up to (% of your salary)
+            <input type="number" id="p-match-limit" min="0" step="any">
+          </label>
+          <label>Most the employer adds ($ a year)
+            <input type="number" id="p-match-cap" min="0" step="any">
+            <small>Fill in this limit, the one before, or both.</small>
+          </label>
+          <label>You put in now
+            <input type="number" id="p-yours" min="0" step="any">
+          </label>
+          <label>Your amount is
+            <select id="p-yours-unit">
+              <option value="percent">% of salary</option>
+              <option value="amount">$ a month</option>
+            </select>
+          </label>
+          <label class="check"><input type="checkbox" id="p-deducted" checked>The take-home pay I typed already has this taken off</label>
+        </div>
+
+        <h3>Planned monthly contributions</h3>
+        <p class="hint" id="pace-hint"></p>
+        <div class="sim-fields">
+          <label>FHSA ($)<input type="number" id="p-plan-fhsa" value="0" min="0" step="any"></label>
+          <label>TFSA ($)<input type="number" id="p-plan-tfsa" value="0" min="0" step="any"></label>
+          <label>RRSP ($, outside work)<input type="number" id="p-plan-rrsp" value="0" min="0" step="any"></label>
+          <label>Savings or GIC ($)<input type="number" id="p-plan-savings" value="0" min="0" step="any"></label>
+        </div>
+
+        <h3>Assumptions</h3>
+        <div class="sim-fields">
+          <label>Expected return (% a year, after fees)
+            <input type="number" id="p-return" value="5" step="any">
+          </label>
+          <label>High-interest debt starts at (% APR)
+            <input type="number" id="p-high" value="7" min="0" step="any">
+          </label>
+        </div>
+        <button type="submit">Save profile</button>
+        <div class="message" id="profile-message" role="status"></div>
+      </form>
+      <div id="profile-summary"></div>
+
+      <h3>Debts</h3>
+      <div id="debt-list"></div>
+      <form id="debt-form">
+        <h4 id="debt-title">Add a debt</h4>
+        <div class="sim-fields">
+          <label>Label
+            <input type="text" id="debt-label" maxlength="40" list="debt-names" required>
+          </label>
+          <label>Balance ($)
+            <input type="number" id="debt-balance" min="0" max="1000000000" step="0.01" required>
+          </label>
+          <label>Interest rate (% APR)
+            <input type="number" id="debt-apr" min="0" max="100" step="any" required>
+          </label>
+          <label>Minimum monthly payment ($)
+            <input type="number" id="debt-payment" min="0" max="10000000" step="0.01" required>
+          </label>
+        </div>
+        <datalist id="debt-names">
+          <option value="Credit card"></option>
+          <option value="Car loan"></option>
+          <option value="Line of credit"></option>
+          <option value="Student loan"></option>
+        </datalist>
+        <div class="macro-buttons">
+          <button type="submit" id="debt-submit">Add debt</button>
+          <button type="button" id="debt-cancel" class="secondary" hidden>Cancel</button>
+        </div>
+        <p class="message" id="debt-message" role="status"></p>
+      </form>
+    </section>
+
+    <!-- The next 36 months -->
+    <section class="card wide">
+      <h2>3-Year Cash Flow</h2>
+      <div id="cash-flow"></div>
+    </section>
+
     <!-- One best next action, at most once per calendar month -->
     <section class="card wide">
       <h2>Personalized Advice</h2>
       <p class="hint">
-        One best next action, chosen by fixed rules from your entries, accounts and goals.
+        One best next action, chosen by fixed rules from your profile, debts, cash flow, entries and goals.
         It is educational information, not licensed financial, tax or legal advice.
       </p>
       <div id="advice"></div>
+      <div class="macro-buttons">
+        <button type="button" id="snapshot-export" class="secondary small">Export JSON for Claude skills</button>
+      </div>
+      <p class="message" id="snapshot-message" role="status"></p>
     </section>
 
     <!-- Ideas for this month, quarter and year -->

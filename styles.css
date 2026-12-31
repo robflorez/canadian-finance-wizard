@@ -430,6 +430,85 @@ tr.total td {
   background: var(--accent);
 }
 
+/* Profile, debts and cash flow */
+#profile-form h3,
+#debt-form h4 {
+  margin: 24px 0 8px;
+}
+
+#debt-form h4 {
+  font-size: 1rem;
+}
+
+#debt-form .sim-fields,
+#cash-flow .table-wrapper {
+  margin-top: 8px;
+}
+
+#profile-summary .macro-grid {
+  margin: 24px 0;
+}
+
+/* One column per month. Money left over goes up, a shortfall goes down. */
+.flow-chart {
+  display: grid;
+  grid-template-columns: repeat(36, 1fr);
+  gap: 2px;
+  height: 160px;
+  margin-top: 8px;
+}
+
+.flow-chart div {
+  position: relative;
+}
+
+.flow-chart span {
+  position: absolute;
+  left: 0;
+  right: 0;
+  min-height: 2px;
+  background: var(--accent);
+  border-radius: 2px;
+}
+
+.flow-chart .short {
+  background: var(--bad);
+}
+
+.flow-years {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+
+/* Horizontal bars for the totals at the end of each year */
+.total-bar {
+  display: grid;
+  grid-template-columns: 150px 1fr 110px;
+  gap: 8px;
+  align-items: center;
+  font-size: 0.875rem;
+}
+
+.total-bar div {
+  height: 12px;
+  background: var(--chart-3);
+  border-radius: 2px;
+}
+
+.total-bar .debt {
+  background: var(--chart-2);
+}
+
+.total-bar span:last-child {
+  text-align: right;
+}
+
+tr.short td {
+  color: var(--bad);
+}
+
 /* Personalized Advice */
 .advice-card {
   padding: 24px;
@@ -827,6 +906,10 @@ dialog.wide-dialog {
     display: block;
   }
 
+  .total-bar {
+    grid-template-columns: 100px 1fr 80px;
+  }
+
   .update-bar {
     flex-wrap: wrap;
     gap: 4px 16px;
@@ -842,25 +925,30 @@ dialog.wide-dialog {
     margin: 16px;
   }
 
-  /* Edit and Delete stay in view while the history table scrolls sideways */
-  #history td:last-child {
+  /* Edit and Delete stay in view while these tables scroll sideways */
+  #history td:last-child,
+  #debt-list td:last-child {
     position: sticky;
     right: 0;
     background: var(--background);
   }
 
-  #history .row-buttons {
+  #history .row-buttons,
+  #debt-list .row-buttons {
     flex-direction: column;
   }
 
-  /* Tighter, so the date, product, amount and buttons fit side by side */
+  /* Tighter, so the main columns and the buttons fit side by side */
   #history th,
-  #history td {
+  #history td,
+  #debt-list th,
+  #debt-list td {
     padding: 10px 4px;
     font-size: 0.8rem;
   }
 
-  #history .row-buttons button {
+  #history .row-buttons button,
+  #debt-list .row-buttons button {
     padding: 2px 8px;
     font-size: 0.8rem;
   }

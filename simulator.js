@@ -146,7 +146,237 @@ function presentValue(futureAmount, annualRatePct, years) {
   return toCents(futureAmount / Math.pow(1 + annualRatePct / 100 / 12, years * 12));
 }
 
+// ---------- Income tax and take-home pay (see specs/007/spec.md) ----------
+//
+// An estimate for one employee with only the basic credits. Update once a year.
+// Sources: CRA guide T4127, January 2027 (canada.ca), compared with taxtips.ca.
+// Quebec's own brackets come from taxtips.ca, which had not confirmed them yet.
+// Each bracket is [income where it starts, rate].
+
+const INCOME_TAX_CHECKED = "2026-12-30";
+const INCOME_TAX = {
+  year: 2027,
+  federal: {
+    brackets: [[0, 0.14], [60044, 0.205], [120088, 0.26], [186157, 0.29], [265203, 0.33]],
+    basic: 16879,        // basic personal amount
+    basicHighIncome: 15214,
+    employment: 1540,    // Canada employment amount
+    quebecReduction: 0.165
+  },
+  pension: { exempt: 3500, ceiling: 76700, ceiling2: 87400, extraRate: 0.01, rate2: 0.04, baseRate: 0.0475, quebecBaseRate: 0.053 },
+  insurance: { ceiling: 70800, rate: 0.0164, quebecRate: 0.0129 },
+  quebecParental: { ceiling: 106000, rate: 0.0043 },
+  provinces: {
+    AB: { name: "Alberta", basic: 23225, brackets: [[0, 0.08], [62424, 0.1], [157344, 0.12], [188813, 0.13], [251750, 0.14], [377625, 0.15]] },
+    BC: { name: "British Columbia", basic: 13216, brackets: [[0, 0.056], [50363, 0.077], [100728, 0.105], [115648, 0.1229], [140430, 0.147], [190405, 0.168], [265545, 0.205]] },
+    MB: { name: "Manitoba", basic: 15780, brackets: [[0, 0.108], [47000, 0.1275], [100000, 0.174]] },
+    NB: { name: "New Brunswick", basic: 14019, brackets: [[0, 0.094], [53693, 0.14], [107388, 0.16], [198902, 0.195]] },
+    NL: { name: "Newfoundland and Labrador", basic: 15495, brackets: [[0, 0.087], [46152, 0.145], [92303, 0.158], [164792, 0.178], [230710, 0.198], [294734, 0.208], [589469, 0.213], [1178938, 0.218]] },
+    NS: { name: "Nova Scotia", basic: 12350, brackets: [[0, 0.0879], [32080, 0.1495], [64160, 0.1667], [100827, 0.175], [162624, 0.21]] },
+    NT: { name: "Northwest Territories", basic: 18672, brackets: [[0, 0.059], [54381, 0.086], [108765, 0.122], [176827, 0.1405]] },
+    NU: { name: "Nunavut", basic: 20170, brackets: [[0, 0.04], [57252, 0.07], [114503, 0.09], [186156, 0.115]] },
+    ON: { name: "Ontario", basic: 13261, brackets: [[0, 0.0505], [55023, 0.0915], [110049, 0.1116], [150000, 0.1216], [220000, 0.1316]] },
+    PE: { name: "Prince Edward Island", basic: 15000, brackets: [[0, 0.095], [33928, 0.1347], [65820, 0.166], [106890, 0.1762], [142520, 0.19], [200000, 0.2]] },
+    QC: { name: "Quebec", basic: 19549, brackets: [[0, 0.14], [56055, 0.19], [112105, 0.24], [136410, 0.2575]] },
+    SK: { name: "Saskatchewan", basic: 21411, brackets: [[0, 0.105], [55950, 0.125], [159856, 0.145]] },
+    YT: { name: "Yukon", basic: 16879, brackets: [[0, 0.064], [60044, 0.09], [120088, 0.109], [186157, 0.128], [500000, 0.15]] }
+  }
+};
+
+// Tax from a list of brackets, before credits
+function taxFromBrackets(income, brackets) {
+  return brackets.reduce((total, [start, rate], index) => {
+    const end = index + 1 < brackets.length ? brackets[index + 1][0] : Infinity;
+    return total + Math.max(0, Math.min(income, end) - start) * rate;
+  }, 0);
+}
+
+// Ontario adds this to its tax, in steps: [income where the step starts, amount before it, rate, highest amount]
+function ontarioHealthPremium(income) {
+  const steps = [[200000, 750, 0.25, 900], [72000, 600, 0.25, 750], [48000, 450, 0.25, 600], [36000, 300, 0.06, 450], [20000, 0, 0.06, 300]];
+  const step = steps.find(([start]) => income > start);
+  return step ? Math.min(step[3], step[1] + (income - step[0]) * step[2]) : 0;
+}
+
+// Yearly federal and provincial income tax. "credits" are the pension and insurance payments that earn a credit.
+function incomeTax(taxable, province, credits, employment) {
+  const { federal, provinces } = INCOME_TAX;
+  const place = provinces[province];
+
+  // The federal basic amount shrinks for high incomes
+  const [, , , [phaseStart], [phaseEnd]] = federal.brackets;
+  const phase = Math.min(1, Math.max(0, (taxable - phaseStart) / (phaseEnd - phaseStart)));
+  const federalBasic = federal.basic - (federal.basic - federal.basicHighIncome) * phase;
+  const employmentAmount = Math.min(employment, federal.employment);
+  let federalTax = Math.max(0, taxFromBrackets(taxable, federal.brackets) -
+    federal.brackets[0][1] * (federalBasic + credits + employmentAmount));
+  if (province === "QC") federalTax *= 1 - federal.quebecReduction;
+
+  let provincialBasic = place.basic;
+  if (province === "MB") provincialBasic *= Math.min(1, Math.max(0, (400000 - taxable) / 200000));
+  if (province === "YT") provincialBasic = federalBasic + employmentAmount;
+  if (province !== "QC") provincialBasic += credits;
+  let provincialTax = Math.max(0, taxFromBrackets(taxable, place.brackets) - place.brackets[0][1] * provincialBasic);
+  if (province === "ON") provincialTax += 0.2 * Math.max(0, provincialTax - 5940) + 0.36 * Math.max(0, provincialTax - 7603);
+
+  return federalTax + provincialTax;
+}
+
+// Estimate yearly take-home pay. "deductible" is money that goes from pay to an RRSP or pension.
+function estimateTakeHome(gross, province, deductible = 0) {
+  const { pension, insurance, quebecParental } = INCOME_TAX;
+  const inQuebec = province === "QC";
+  const pensionable = Math.max(0, Math.min(gross, pension.ceiling) - pension.exempt);
+  const basePension = pensionable * (inQuebec ? pension.quebecBaseRate : pension.baseRate);
+  const extraPension = pensionable * pension.extraRate +
+    Math.max(0, Math.min(gross, pension.ceiling2) - pension.ceiling) * pension.rate2;
+  const insured = Math.min(gross, insurance.ceiling) * (inQuebec ? insurance.quebecRate : insurance.rate) +
+    (inQuebec ? Math.min(gross, quebecParental.ceiling) * quebecParental.rate : 0);
+
+  const taxable = Math.max(0, gross - extraPension - deductible);
+  const credits = basePension + insured;
+  const tax = incomeTax(taxable, province, credits, gross);
+  const marginalRate = taxable < 100 ? 0 : (tax - incomeTax(taxable - 100, province, credits, gross)) / 100;
+  const premium = province === "ON" ? ontarioHealthPremium(taxable) : 0;
+  return {
+    net: toCents(gross - tax - premium - basePension - extraPension - insured),
+    taxable: toCents(taxable),
+    marginalRatePct: Math.round(marginalRate * 10000) / 100
+  };
+}
+
+// ---------- Employer match ----------
+
+// What the employer adds in a year, what it could add, and how much you need to contribute to get it all.
+// employer: { offersMatch, matchRatePct, matchUpToPct, matchCapAnnual }
+function employerMatch(employer, gross, yourContribution) {
+  if (!employer.offersMatch) return { received: 0, full: 0, missed: 0, needed: 0 };
+  const rate = employer.matchRatePct / 100;
+  // The match stops at a share of salary, at a dollar cap, or at whichever comes first
+  const bySalary = employer.matchUpToPct === null ? Infinity : gross * employer.matchUpToPct / 100;
+  const byCap = employer.matchCapAnnual === null ? Infinity : employer.matchCapAnnual / rate;
+  const needed = Math.min(bySalary, byCap);
+  const full = toCents(needed * rate);
+  const received = toCents(Math.min(yourContribution, needed) * rate);
+  return { received, full, missed: toCents(full - received), needed: toCents(needed) };
+}
+
+// ---------- 36-month cash flow ----------
+
+// "2027-01" plus 12 gives "2028-01"
+function addMonths(monthText, count) {
+  const [year, month] = monthText.split("-").map(Number);
+  const total = year * 12 + month - 1 + count;
+  return `${Math.floor(total / 12)}-${String(total % 12 + 1).padStart(2, "0")}`;
+}
+
+// One month of a debt: interest is added first, then the payment is taken off
+function payDebt(balance, apr, payment) {
+  const interest = toCents(balance * apr / 100 / 12);
+  const paid = toCents(Math.min(balance + interest, payment));
+  return { interest, paid, balance: toCents(balance + interest - paid) };
+}
+
+// When is a debt gone, and how much interest does it cost? Stops after 50 years.
+function debtPayoff(debt, extra = 0) {
+  let balance = debt.balance;
+  let interest36 = 0;
+  for (let month = 1; month <= 600; month++) {
+    const result = payDebt(balance, debt.apr, debt.minPayment + extra);
+    balance = result.balance;
+    if (month <= 36) interest36 += result.interest;
+    if (balance <= 0) return { months: month, interest36: toCents(interest36) };
+  }
+  return { months: null, interest36: toCents(interest36) }; // null means never at this payment
+}
+
+// Your yearly contribution to the employer's plan
+function planContribution(employer, gross) {
+  if (!employer.offersMatch) return 0;
+  return employer.contributionUnit === "percent" ? gross * employer.contributionValue / 100 : employer.contributionValue * 12;
+}
+
+// Project 36 months. Every month uses the yearly average, so a month with three paydays is not shown apart.
+// plan: { startMonth, income, expenses, employer, planned, debts, inflationPct, returnPct, startingCash }
+function projectCashFlow(plan) {
+  const { income, employer } = plan;
+  const growth = plan.returnPct / 100 / 12;
+  const debts = plan.debts.map((debt) => ({ ...debt }));
+  const startingDebt = debts.reduce((total, debt) => total + debt.balance, 0);
+  let cash = plan.startingCash;
+  let savings = 0;
+  const months = [];
+
+  for (let index = 0; index < 36; index++) {
+    const year = Math.floor(index / 12);
+    const month = addMonths(plan.startMonth, index);
+
+    // Raises and inflation arrive once a year
+    const raise = Math.pow(1 + income.raisePct / 100, year);
+    const gross = (income.grossAnnual ?? 0) * raise;
+    const yours = planContribution(employer, gross);
+    const match = employerMatch(employer, gross, yours).received;
+    const usesNet = income.netMonthly !== null;
+    const pay = usesNet ? income.netMonthly * raise : estimateTakeHome(gross, income.province, yours).net / 12;
+    // Typed take-home pay may already have the plan contribution taken off
+    const yoursFromPay = usesNet && employer.alreadyDeducted ? 0 : yours / 12;
+    const bonus = Number(month.slice(5)) === income.bonusMonth ? income.bonusNet : 0;
+    const expenses = plan.expenses * Math.pow(1 + plan.inflationPct / 100, year);
+
+    let debtPayments = 0;
+    let interest = 0;
+    debts.forEach((debt) => {
+      if (debt.balance <= 0) return;
+      const result = payDebt(debt.balance, debt.apr, debt.minPayment);
+      debt.balance = result.balance;
+      debtPayments += result.paid;
+      interest += result.interest;
+    });
+
+    const contributions = plan.planned + yoursFromPay;
+    const inflow = toCents(pay + bonus);
+    const outflow = toCents(expenses + debtPayments + contributions);
+    const net = toCents(inflow - outflow);
+    cash += net;
+    savings = savings * (1 + growth) + plan.planned + yours / 12 + match / 12;
+    const debtLeft = toCents(debts.reduce((total, debt) => total + debt.balance, 0));
+
+    months.push({
+      month, inflow, outflow, net,
+      bonus: toCents(bonus),
+      expenses: toCents(expenses),
+      debtPayments: toCents(debtPayments),
+      contributions: toCents(contributions),
+      employerMatch: toCents(match / 12),
+      interest: toCents(interest),
+      cash: toCents(cash),
+      debtLeft,
+      debtPaid: toCents(startingDebt - debtLeft),
+      savingsAdded: toCents(savings)
+    });
+  }
+  return months;
+}
+
+// Add months together: 3 for quarters, 12 for years. Balances use the last month of the group.
+function groupMonths(months, size) {
+  const groups = [];
+  for (let start = 0; start < months.length; start += size) {
+    const part = months.slice(start, start + size);
+    const group = { ...part[part.length - 1], month: part[0].month, lastMonth: part[part.length - 1].month };
+    ["inflow", "outflow", "net", "bonus", "expenses", "debtPayments", "contributions", "employerMatch", "interest"].forEach((name) => {
+      group[name] = toCents(part.reduce((total, item) => total + item[name], 0));
+    });
+    group.deficits = part.filter((item) => item.net < 0).length;
+    groups.push(group);
+  }
+  return groups;
+}
+
 // Lets Node load this file for tests. Browsers skip this line.
 if (typeof module !== "undefined") {
-  module.exports = { runSimulation, presentValue, checkScenario, findTaxRule, ACCOUNT_TYPES, LIMITED_TYPES };
+  module.exports = {
+    runSimulation, presentValue, checkScenario, findTaxRule, ACCOUNT_TYPES, LIMITED_TYPES,
+    INCOME_TAX, estimateTakeHome, employerMatch, debtPayoff, projectCashFlow, groupMonths, addMonths
+  };
 }
