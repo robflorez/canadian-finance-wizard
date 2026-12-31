@@ -543,6 +543,16 @@ tr.short td {
   font-weight: 600;
 }
 
+/* TFSA guide */
+.guide-table td {
+  white-space: normal;
+  vertical-align: top;
+}
+
+.guide-table td:first-child {
+  font-weight: 600;
+}
+
 /* Macro & Affordability */
 .macro > summary {
   cursor: pointer;
@@ -904,6 +914,29 @@ dialog.wide-dialog {
 
   .save-bar {
     display: block;
+  }
+
+  /* Each type becomes a small block, with the column name before each value */
+  .guide-table thead {
+    display: none;
+  }
+
+  .guide-table tr {
+    display: block;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .guide-table td {
+    display: block;
+    padding: 2px 0;
+    border: none;
+  }
+
+  .guide-table td:not(:first-child)::before {
+    content: attr(data-label) ": ";
+    font-weight: 600;
+    color: var(--muted);
   }
 
   .total-bar {
