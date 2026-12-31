@@ -116,9 +116,9 @@
             <label>Province or territory
               <select id="p-province"></select>
             </label>
-            <label>Yearly pay before tax ($)
+            <label>Pay before tax today ($ a year)
               <input type="number" id="p-gross" min="0" step="any">
-              <small>Needed for your tax rate and for a match based on salary.</small>
+              <small id="p-gross-hint"></small>
             </label>
             <label>You are paid
               <select id="p-frequency">
@@ -128,18 +128,19 @@
                 <option value="12">Every month</option>
               </select>
             </label>
-            <label>Monthly take-home pay ($, optional)
+            <label>Take-home pay ($ a month, optional)
               <input type="number" id="p-net" min="0" step="any">
               <small>More accurate than our estimate, if you know it.</small>
             </label>
-            <label>Monthly living expenses ($)
+            <label>Living expenses ($ a month)
               <input type="number" id="p-expenses" min="0" step="any">
               <small>Housing, food, transport, insurance. Leave out debt payments.</small>
             </label>
-            <label>Expected raise (% a year)
+            <label>Usual raise (% of your pay, each year)
               <input type="number" id="p-raise" value="0" step="any">
+              <small id="p-raise-hint"></small>
             </label>
-            <label>Yearly bonus after tax ($)
+            <label>Bonus after tax ($ a year)
               <input type="number" id="p-bonus" value="0" min="0" step="any">
             </label>
             <label>Bonus month
@@ -150,44 +151,46 @@
           <h3>Employer match</h3>
           <label class="check"><input type="checkbox" id="p-match">My employer matches RRSP, DPSP or pension contributions</label>
           <div id="match-fields" class="sim-fields" hidden>
-            <label>Employer adds (% of what you put in)
+            <label>For each $100 you put in, your employer adds ($)
               <input type="number" id="p-match-rate" min="0" step="any">
-              <small>100 means dollar for dollar.</small>
+              <small>100 is a full match. 50 is half.</small>
             </label>
-            <label>Up to (% of your salary)
+            <label>They match what you put in, up to (% of your pay)
               <input type="number" id="p-match-limit" min="0" step="any">
+              <small id="p-match-limit-hint"></small>
             </label>
-            <label>Most the employer adds ($ a year)
+            <label>Or the most they add ($ a year)
               <input type="number" id="p-match-cap" min="0" step="any">
-              <small>Fill in this limit, the one before, or both.</small>
+              <small>Fill in this limit, the % one, or both.</small>
             </label>
-            <label>You put in now
+            <label>You put in now, at work
               <input type="number" id="p-yours" min="0" step="any">
+              <small id="p-yours-hint"></small>
             </label>
-            <label>Your amount is
+            <label>That amount is
               <select id="p-yours-unit">
-                <option value="percent">% of salary</option>
+                <option value="percent">% of your pay</option>
                 <option value="amount">$ a month</option>
               </select>
             </label>
             <label class="check"><input type="checkbox" id="p-deducted" checked>The take-home pay I typed already has this taken off</label>
           </div>
 
-          <h3 id="p-room">Contribution room</h3>
+          <h3 id="p-room">Contribution room (total left today)</h3>
           <p class="hint">
-            What you can still put in, from
+            The total you are still allowed to put in. It is a limit, not a monthly or yearly plan. Find it in
             <a href="https://www.canada.ca/en/revenue-agency/services/e-services/cra-login-services.html" target="_blank" rel="noopener">CRA My Account</a>.
             Take off deposits the CRA does not show yet. Deposits you log here later are taken off for you.
           </p>
           <div class="sim-fields">
-            <label>RRSP room ($)
+            <label>RRSP room ($ in total)
               <input type="number" id="p-room-rrsp" min="0" step="any">
               <small>Your "deduction limit", minus contributions not used yet.</small>
             </label>
-            <label>TFSA room ($)
+            <label>TFSA room ($ in total)
               <input type="number" id="p-room-tfsa" min="0" step="any">
             </label>
-            <label>FHSA room ($)
+            <label>FHSA room ($ in total)
               <input type="number" id="p-room-fhsa" min="0" step="any">
               <small>Leave empty if you have not opened one.</small>
             </label>
@@ -197,14 +200,65 @@
           </div>
           <div class="hint" id="room-now"></div>
 
-          <h3>Planned monthly contributions</h3>
+          <h3>What you plan to put in every month</h3>
           <p class="hint" id="pace-hint"></p>
           <div class="sim-fields">
-            <label>FHSA ($)<input type="number" id="p-plan-fhsa" value="0" min="0" step="any"></label>
-            <label>TFSA ($)<input type="number" id="p-plan-tfsa" value="0" min="0" step="any"></label>
-            <label>RRSP ($, outside work)<input type="number" id="p-plan-rrsp" value="0" min="0" step="any"></label>
-            <label>Savings or GIC ($)<input type="number" id="p-plan-savings" value="0" min="0" step="any"></label>
+            <label>FHSA ($ a month)<input type="number" id="p-plan-fhsa" value="0" min="0" step="any"><small id="p-plan-fhsa-hint"></small></label>
+            <label>TFSA ($ a month)<input type="number" id="p-plan-tfsa" value="0" min="0" step="any"><small id="p-plan-tfsa-hint"></small></label>
+            <label>RRSP outside work ($ a month)<input type="number" id="p-plan-rrsp" value="0" min="0" step="any"><small id="p-plan-rrsp-hint"></small></label>
+            <label>Savings or GIC ($ a month)<input type="number" id="p-plan-savings" value="0" min="0" step="any"><small id="p-plan-savings-hint"></small></label>
           </div>
+
+          <p id="p-plan-total" role="status"></p>
+
+          <!-- More pay and benefits later on (specs/014) -->
+          <h3>Your pay in the future (optional)</h3>
+          <p class="hint">You may earn more in 3, 5 or 10 years than today. Type the pay you expect, in the dollars of that year. It is used for your retirement goal, not for your 3-year cash flow.</p>
+          <div class="macro-buttons" id="p-examples"></div>
+          <p class="hint">These buttons fill in examples. They are not forecasts for your job. Change any number.</p>
+          <div class="future-steps">
+            <fieldset class="future-step">
+              <legend id="p-f1-title"></legend>
+              <label>Year
+                <input type="number" id="p-f1-year" step="1">
+              </label>
+              <label>Pay before tax ($ a year)
+                <input type="number" id="p-f1-gross" min="0" step="any">
+                <small id="p-f1-hint"></small>
+              </label>
+              <label>Employer adds to retirement savings ($ a year, optional)
+                <input type="number" id="p-f1-employer" min="0" step="any">
+              </label>
+            </fieldset>
+            <fieldset class="future-step">
+              <legend id="p-f2-title"></legend>
+              <label>Year
+                <input type="number" id="p-f2-year" step="1">
+              </label>
+              <label>Pay before tax ($ a year)
+                <input type="number" id="p-f2-gross" min="0" step="any">
+                <small id="p-f2-hint"></small>
+              </label>
+              <label>Employer adds to retirement savings ($ a year, optional)
+                <input type="number" id="p-f2-employer" min="0" step="any">
+              </label>
+            </fieldset>
+            <fieldset class="future-step">
+              <legend id="p-f3-title"></legend>
+              <label>Year
+                <input type="number" id="p-f3-year" step="1">
+              </label>
+              <label>Pay before tax ($ a year)
+                <input type="number" id="p-f3-gross" min="0" step="any">
+                <small id="p-f3-hint"></small>
+              </label>
+              <label>Employer adds to retirement savings ($ a year, optional)
+                <input type="number" id="p-f3-employer" min="0" step="any">
+              </label>
+            </fieldset>
+          </div>
+          <label class="check"><input type="checkbox" id="p-rises" checked>When my pay goes up, I will put in more at the same rate</label>
+          <p class="hint" id="p-rises-hint"></p>
 
           <h3>Your plan</h3>
           <div class="sim-fields">
@@ -232,19 +286,21 @@
                 <option value="high">High</option>
               </select>
             </label>
-            <label>Emergency fund (months)
+            <label>Emergency fund (months of expenses)
               <input type="number" id="p-emergency" min="1" max="24" step="any">
-              <small>Usually 3 to 6 months of expenses.</small>
+              <small>Usually 3 to 6 months.</small>
             </label>
           </div>
 
           <h3>Assumptions</h3>
           <div class="sim-fields">
-            <label>Expected return (% a year, after fees)
+            <label>Growth of your investments (% a year, after fees)
               <input type="number" id="p-return" value="5" step="any">
+              <small id="p-return-hint"></small>
             </label>
-            <label>High-interest debt starts at (% APR)
+            <label>Debt is expensive from (% interest a year)
               <input type="number" id="p-high" value="7" min="0" step="any">
+              <small>Debts at this rate or more are paid first in your advice.</small>
             </label>
           </div>
           <button type="submit">Save profile</button>
@@ -298,10 +354,10 @@
           <label>Target retirement age
             <input type="number" id="retirement-age" min="17" max="110" step="1" required>
           </label>
-          <label>Target retirement amount ($)
+          <label>Target retirement amount ($ in total, today's dollars)
             <input type="number" id="target-amount" min="1" step="0.01" required>
           </label>
-          <label>Annual inflation rate (%)
+          <label>Inflation, how fast prices rise (% a year)
             <input type="number" id="inflation-rate" min="-10" max="50" step="0.01" required>
             <small>Enter the latest CPI rate from Statistics Canada or the Bank of Canada.</small>
           </label>
@@ -309,6 +365,7 @@
           <button type="submit">Save goals</button>
           <p class="message" id="goal-message" role="status"></p>
         </form>
+        <div id="goal-path"></div>
       </section>
 
       <!-- An amount for each year, and how much of it was reached (specs/013) -->

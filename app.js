@@ -1307,6 +1307,7 @@ function showEverything() {
   showProfileResults();
   showPlan();
   showTarget();
+  showRoad();
   showOverview();
 }
 
@@ -1339,6 +1340,7 @@ byId("goal-form").addEventListener("submit", (event) => {
   showEverything(); // the inflation rate may have changed, and the plan uses the goals
   if (!yearlyTarget) fillTargetForm();
   showTargetSuggestion();
+  showProfileHints(); // the ages
 });
 
 // ---------- Yearly target ----------
@@ -4302,21 +4304,21 @@ const DEFAULT_INFLATION = 2; // used only until goals are saved
 
 // Every number in the profile form: [input, place in the saved profile, name, lowest, highest, is it needed?]
 const PROFILE_NUMBERS = [
-  ["p-gross", "income.grossAnnual", "Yearly pay before tax", 0, 100000000, false],
-  ["p-net", "income.netMonthly", "Monthly take-home pay", 0, 10000000, false],
-  ["p-expenses", "monthlyExpenses", "Monthly living expenses", 0, 10000000, true],
-  ["p-raise", "income.raisePct", "Expected raise", -50, 50, true],
-  ["p-bonus", "income.bonusNet", "Yearly bonus", 0, 100000000, true],
-  ["p-match-rate", "employer.matchRatePct", "Employer adds", 0.01, 1000, false],
-  ["p-match-limit", "employer.matchUpToPct", "Up to % of salary", 0.01, 100, false],
-  ["p-match-cap", "employer.matchCapAnnual", "Most the employer adds", 0.01, 10000000, false],
-  ["p-yours", "employer.contributionValue", "You put in now", 0, 10000000, false],
+  ["p-gross", "income.grossAnnual", "Pay before tax today", 0, 100000000, false],
+  ["p-net", "income.netMonthly", "Take-home pay", 0, 10000000, false],
+  ["p-expenses", "monthlyExpenses", "Living expenses", 0, 10000000, true],
+  ["p-raise", "income.raisePct", "Usual raise", -50, 50, true],
+  ["p-bonus", "income.bonusNet", "Bonus after tax", 0, 100000000, true],
+  ["p-match-rate", "employer.matchRatePct", "For each $100, your employer adds", 0.01, 1000, false],
+  ["p-match-limit", "employer.matchUpToPct", "They match what you put in, up to", 0.01, 100, false],
+  ["p-match-cap", "employer.matchCapAnnual", "Or the most they add", 0.01, 10000000, false],
+  ["p-yours", "employer.contributionValue", "You put in now, at work", 0, 10000000, false],
   ["p-plan-fhsa", "planned.FHSA", "Planned FHSA", 0, 10000000, true],
   ["p-plan-tfsa", "planned.TFSA", "Planned TFSA", 0, 10000000, true],
   ["p-plan-rrsp", "planned.RRSP", "Planned RRSP", 0, 10000000, true],
   ["p-plan-savings", "planned.Savings", "Planned savings or GIC", 0, 10000000, true],
-  ["p-return", "assumptions.returnPct", "Expected return", -20, 30, true],
-  ["p-high", "assumptions.highInterestPct", "High-interest debt", 0, 100, true],
+  ["p-return", "assumptions.returnPct", "Growth of your investments", -20, 30, true],
+  ["p-high", "assumptions.highInterestPct", "Debt is expensive from", 0, 100, true],
   ["p-emergency", "plan.emergencyMonths", "Emergency fund", 1, 24, false]
 ];
 
@@ -4357,19 +4359,40 @@ const ROOM_FIELDS = {
   "savedAt": "number"
 };
 
+// Pay and benefits expected later. Optional (see specs/014/spec.md)
+const FUTURE_ROWS = 3;
+const FUTURE_YEARS = [3, 5, 10]; // from now, until the person changes them
+const FUTURE_STEP_FIELDS = {
+  "year": numberFrom(2000, 2200),
+  "grossAnnual": optional(numberFrom(0.01, 100000000)),
+  "employerAnnual": optional(numberFrom(0, 10000000))
+};
+
+function checkFuture(future) {
+  const problems = checkFields(future, {
+    "risesWithPay": yesOrNo,
+    "steps": (list) => (Array.isArray(list) && list.length <= FUTURE_ROWS ? "" : `must be a list of at most ${FUTURE_ROWS}`)
+  }, "Future pay: ");
+  if (problems.length > 0) return problems;
+  return future.steps.flatMap((step, index) => checkFields(step, FUTURE_STEP_FIELDS, `Future pay ${index + 1}: `));
+}
+
 // Rules that involve more than one field. Returns a list of problems.
 function checkProfileRules(profile) {
   const { income, employer } = profile;
   const problems = [];
-  if (income.grossAnnual === null && income.netMonthly === null) problems.push("Fill in your yearly pay or your monthly take-home pay.");
+  if (income.grossAnnual === null && income.netMonthly === null) problems.push("Fill in your pay before tax (a year) or your take-home pay (a month).");
   if (employer.offersMatch) {
-    if (employer.matchRatePct === null) problems.push("Fill in how much your employer adds.");
-    if (employer.matchUpToPct === null && employer.matchCapAnnual === null) problems.push("Fill in a limit for the match: % of your salary, $ a year, or both.");
+    if (employer.matchRatePct === null) problems.push("Fill in how much your employer adds for each $100.");
+    if (employer.matchUpToPct === null && employer.matchCapAnnual === null) problems.push("Fill in a limit for the match: % of your pay, $ a year, or both.");
     if (employer.contributionValue === null) problems.push("Fill in what you put in now. Use 0 if you put in nothing.");
-    if (employer.contributionUnit === "percent" && employer.contributionValue > 100) problems.push("\"You put in now\" cannot be more than 100%.");
+    if (employer.contributionUnit === "percent" && employer.contributionValue > 100) problems.push("\"You put in now, at work\" cannot be more than 100%.");
     if (!income.grossAnnual && (employer.matchUpToPct !== null || employer.contributionUnit === "percent")) {
-      problems.push("Fill in your yearly pay before tax: this match depends on your salary.");
+      problems.push("Fill in your pay before tax today: this match depends on it.");
     }
+  }
+  if (!income.grossAnnual && profile.future?.steps.some((step) => step.grossAnnual !== null)) {
+    problems.push("Fill in your pay before tax today: your future pay is compared with it.");
   }
   return problems;
 }
@@ -4377,6 +4400,7 @@ function checkProfileRules(profile) {
 function checkProfile(value) {
   const problems = checkFields(value, PROFILE_FIELDS, "Profile: ");
   if (problems.length === 0 && value.room) problems.push(...checkFields(value.room, ROOM_FIELDS, "Contribution room: "));
+  if (problems.length === 0 && value.future) problems.push(...checkFuture(value.future));
   return problems.length > 0 ? problems : checkProfileRules(value);
 }
 
@@ -4506,6 +4530,8 @@ function fillProfileForm() {
     byId("p-bonus-month").value = 12;
     byId("p-province").value = load("cfw_start_v1", null)?.province ?? ""; // typed when the user was created
     showMatchFields();
+    fillFutureRows();
+    showProfileHints();
     return;
   }
   PROFILE_NUMBERS.forEach(([id, path]) => { byId(id).value = readPath(profile, path) ?? ""; });
@@ -4517,7 +4543,116 @@ function fillProfileForm() {
   byId("p-yours-unit").value = profile.employer.contributionUnit;
   byId("p-deducted").checked = profile.employer.alreadyDeducted;
   showMatchFields();
+  fillFutureRows();
+  showProfileHints();
 }
+
+// ----- Future pay -----
+
+// The saved years that have not passed, then the usual ones
+function fillFutureRows() {
+  const year = thisYear();
+  const steps = (profile?.future?.steps ?? []).filter((step) => step.year > year);
+  const others = [...FUTURE_YEARS, 15, 20].map((count) => ({ year: year + count, grossAnnual: null, employerAnnual: null }))
+    .filter((item) => !steps.some((step) => step.year === item.year));
+  const rows = [...steps, ...others].slice(0, FUTURE_ROWS).sort((a, b) => a.year - b.year);
+  rows.forEach((row, index) => {
+    byId(`p-f${index + 1}-year`).value = row.year;
+    byId(`p-f${index + 1}-gross`).value = row.grossAnnual ?? "";
+    byId(`p-f${index + 1}-employer`).value = row.employerAnnual ?? "";
+  });
+  byId("p-rises").checked = profile?.future?.risesWithPay ?? true;
+}
+
+// Read the years that have an amount. Adds to the list of problems.
+function readFutureForm(problems) {
+  const year = thisYear();
+  const steps = [];
+  for (let row = 1; row <= FUTURE_ROWS; row++) {
+    const [when, grossAnnual, employerAnnual] = ["year", "gross", "employer"].map((name) => readNumber(`p-f${row}-${name}`));
+    if (grossAnnual === null && employerAnnual === null) continue;
+    if (!Number.isInteger(when) || when <= year || when > year + 60) problems.push(`Future pay ${row}: the year must be from ${year + 1} to ${year + 60}.`);
+    if (steps.some((step) => step.year === when)) problems.push(`Future pay: ${when} is there twice.`);
+    [[grossAnnual, "Pay before tax", 0.01, 100000000], [employerAnnual, "Employer adds", 0, 10000000]].forEach(([value, name, min, max]) => {
+      const problem = value === null ? "" : numberFrom(min, max)(value);
+      if (problem) problems.push(`Future pay ${row}: "${name}" ${problem}.`);
+    });
+    steps.push({ year: when, grossAnnual, employerAnnual });
+  }
+  return { risesWithPay: byId("p-rises").checked, steps: steps.sort((a, b) => a.year - b.year) };
+}
+
+// Examples of yearly growth: [name, points above inflation]
+[["Same as prices", 0], ["Steady career", 1], ["Promotions", 3]].forEach(([name, points]) => {
+  byId("p-examples").appendChild(makeButton(name, () => {
+    const gross = readNumber("p-gross");
+    if (!gross || gross < 0) {
+      byId("p-rises-hint").textContent = "⚠ Type your pay before tax today first, at the top of this form.";
+      byId("p-gross").focus();
+      return;
+    }
+    const rate = (goals ? goals.inflationRate : DEFAULT_INFLATION) + points;
+    for (let row = 1; row <= FUTURE_ROWS; row++) {
+      const years = readNumber(`p-f${row}-year`) - thisYear();
+      if (years > 0 && years <= 60) byId(`p-f${row}-gross`).value = Math.round(gross * Math.pow(1 + rate / 100, years) / 100) * 100;
+    }
+    showProfileHints();
+    byId("p-rises-hint").textContent = `Example "${name}": pay grows ${toCents(rate)}% a year. ` + byId("p-rises-hint").textContent;
+  }));
+});
+
+// ----- The same amount said another way, while typing -----
+
+// The number in a box, or null when it is empty
+function readNumber(id) {
+  const text = byId(id).value.trim();
+  return text === "" ? null : Number(text);
+}
+
+function showProfileHints() {
+  const dollars = (value) => wholeDollars.format(value);
+  const gross = readNumber("p-gross");
+  const hint = (id, text) => { byId(id).textContent = text; };
+
+  hint("p-gross-hint", gross ? `= ${dollars(gross / 12)} a month before tax.` : "Your salary for a full year.");
+  const raise = readNumber("p-raise");
+  hint("p-raise-hint", gross && raise ? `${raise}% = ${dollars(gross * raise / 100)} ${raise > 0 ? "more" : "(less)"} next year.` : "2 means your pay goes up 2% every year.");
+
+  const limit = readNumber("p-match-limit");
+  const rate = readNumber("p-match-rate");
+  hint("p-match-limit-hint", gross && limit
+    ? `${limit}% = ${dollars(gross * limit / 100)} a year from you${rate ? `, and ${dollars(gross * limit / 100 * rate / 100)} from them` : ""}.`
+    : "Example: 4% of $50,000 is $2,000 a year.");
+  const yours = readNumber("p-yours");
+  const isPercent = byId("p-yours-unit").value === "percent";
+  const yearly = isPercent ? (gross ?? 0) * yours / 100 : yours * 12;
+  hint("p-yours-hint", yours && yearly ? `= ${dollars(yearly / 12)} a month, or ${dollars(yearly)} a year.` : "Use 0 if you put in nothing.");
+
+  let total = 0;
+  ["fhsa", "tfsa", "rrsp", "savings"].forEach((name) => {
+    const amount = readNumber(`p-plan-${name}`) ?? 0;
+    total += amount;
+    hint(`p-plan-${name}-hint`, `= ${dollars(amount * 12)} a year`);
+  });
+  hint("p-plan-total", `Total: ${dollars(total)} a month, or ${dollars(total * 12)} a year.`);
+
+  for (let row = 1; row <= FUTURE_ROWS; row++) {
+    const count = readNumber(`p-f${row}-year`) - thisYear();
+    const isGood = Number.isInteger(count) && count > 0;
+    const pay = readNumber(`p-f${row}-gross`);
+    hint(`p-f${row}-title`, isGood ? `In ${count} year${count === 1 ? "" : "s"}${goals ? `, at age ${goals.currentAge + count}` : ""}` : "Choose a later year");
+    const change = gross && pay ? Math.round((pay / gross - 1) * 100) : null;
+    hint(`p-f${row}-hint`, change === null ? "Leave empty to use only your usual raise."
+      : `${change >= 0 ? `${change}% more` : `${-change}% less`} than today.`);
+  }
+  hint("p-rises-hint", byId("p-rises").checked
+    ? `If your pay goes up 10%, your ${dollars(total)} a month becomes ${dollars(total * 1.1)}.`
+    : `Your ${dollars(total)} a month stays the same.`);
+
+  const growth = readNumber("p-return");
+  hint("p-return-hint", growth === null ? "" : `$10,000 becomes ${dollars(10000 * (1 + growth / 100))} after one year.`);
+}
+byId("profile-form").addEventListener("input", showProfileHints);
 
 let roomWasTyped = false; // since the form was filled in or saved
 
@@ -4586,6 +4721,7 @@ byId("profile-form").addEventListener("submit", (event) => {
     (keys.length > 0 ? newProfile[keys[0]] : newProfile)[last] = isUnused ? null : value;
   });
   newProfile.room = readRoomForm(problems);
+  newProfile.future = readFutureForm(problems);
   problems.push(...checkProfileRules(newProfile));
   if (problems.length > 0) {
     showProblems(byId("profile-message"), "Please fix this before saving:", problems);
@@ -4596,6 +4732,7 @@ byId("profile-form").addEventListener("submit", (event) => {
   profile = newProfile;
   roomWasTyped = false;
   byId("profile-message").textContent = "Profile saved.";
+  if (goals) byId("profile-message").append(" ", makeButton("See the road to your goal", () => goTo("profile", "goal-path")));
   showEverything();
 });
 
@@ -5904,18 +6041,95 @@ function showDiagnostic(plan) {
 // "At $500 a month, you could have about ..." Null until there are goals and a profile.
 function goalProgress(plan) {
   if (!goals || !plan.picture) return null;
-  const { picture, today } = plan;
-  const atWork = (picture.yours + picture.match.received) / 12;
-  const monthly = toCents(picture.plannedMonthly + atWork) || getRecentSaving(today).monthly;
-  const info = {
-    savedForGoal: toCents(plan.accounts.filter((item) => item.type !== "Chequing").reduce((total, item) => total + item.balance, 0)),
-    yearsLeft: Math.max(1, goals.retirementAge - goals.currentAge),
-    year: Number(today.slice(0, 4))
-  };
-  const rate = profile.assumptions.returnPct;
-  const [low, middle, high] = [rate - RETURN_RANGE, rate, rate + RETURN_RANGE].map((value) => wholeDollars.format(valueInTodaysDollars(info, monthly, value)));
-  return `At ${wholeDollars.format(monthly)} a month, you could have about ${middle} in ${info.yearsLeft} year${info.yearsLeft === 1 ? "" : "s"}, in today's dollars ` +
+  const road = getRoad(plan.today);
+  const [low, middle, high] = [road.low, road.end, road.high].map((value) => wholeDollars.format(value));
+  const { rate, years } = road;
+  return `At ${wholeDollars.format(road.monthly)} a month${road.changes ? " now, and with your future pay" : ""}, you could have about ${middle} in ${years} year${years === 1 ? "" : "s"}, in today's dollars ` +
     `(${low} to ${high} if returns are ${rate - RETURN_RANGE}% or ${rate + RETURN_RANGE}% instead of ${rate}%). Your target is ${wholeDollars.format(goals.targetAmount)}.`;
+}
+
+// ----- The road to the goal (see specs/014/spec.md) -----
+
+// The balance until retirement, with future pay and with today's pay. Null until there are goals and a profile.
+function getRoad(today) {
+  const picture = getPicture(today);
+  if (!goals || !picture) return null;
+  const { income, employer, assumptions, future } = profile;
+  const startYear = Number(today.slice(0, 4));
+  const years = Math.max(1, goals.retirementAge - goals.currentAge);
+  const atWork = (picture.yours + picture.match.received) / 12;
+  // Nothing planned: use what was really saved lately
+  const isRecent = toCents(picture.plannedMonthly + atWork) === 0;
+  const planned = isRecent ? getRecentSaving(today).monthly : picture.plannedMonthly;
+  const plan = {
+    opening: toCents(getAccounts(today).filter((item) => item.type !== "Chequing").reduce((total, item) => total + item.balance, 0)),
+    grossAnnual: income.grossAnnual, raisePct: income.raisePct, employer, planned,
+    returnPct: assumptions.returnPct, inflationPct: goals.inflationRate, years, startYear,
+    risesWithPay: future?.risesWithPay ?? true,
+    steps: (future?.steps ?? []).filter((step) => step.year > startYear && step.year < startYear + years) // while still working
+  };
+  const endOf = (changes) => lastOf(goalPath({ ...plan, ...changes })).real;
+  const path = goalPath(plan);
+  const end = lastOf(path).real;
+  // What one more dollar a month is worth at the end tells how many are missing
+  const oneDollar = endOf({ opening: 0, planned: 1, employer: { offersMatch: false }, steps: plan.steps.map((step) => ({ ...step, employerAnnual: null })) });
+  return {
+    path, end, years, plan, isRecent,
+    monthly: toCents(planned + (isRecent ? 0 : atWork)),
+    rate: assumptions.returnPct,
+    changes: plan.steps.length > 0 || plan.raisePct !== 0,
+    samePay: endOf({ raisePct: 0, steps: [] }),
+    low: endOf({ returnPct: assumptions.returnPct - RETURN_RANGE }),
+    high: endOf({ returnPct: assumptions.returnPct + RETURN_RANGE }),
+    extra: Math.max(0, Math.ceil((goals.targetAmount - end) / oneDollar))
+  };
+}
+
+function showRoad() {
+  const box = byId("goal-path");
+  const road = getRoad(todayLocal());
+  if (!road) {
+    box.replaceChildren(makeElement("p", "Save your profile and your goals to see if you are on the road to your goal.", "hint"));
+    return;
+  }
+  const { path, end, years, plan } = road;
+  const dollars = (value) => wholeDollars.format(value);
+  const target = goals.targetAmount;
+  const card = (title, value, note) => makeMacroCard(makeElement("h4", title), makeElement("p", dollars(value), "big"), makeElement("p", note, "hint"));
+  const share = (value) => `${Math.floor(value / target * 100 + 1e-9)}% of your ${dollars(target)} target.`;
+  const grid = makeElement("div", undefined, "macro-grid");
+  grid.append(card("If your pay never changes", road.samePay, share(road.samePay)));
+  if (road.changes) grid.append(card("With your future pay", end, share(end)));
+
+  const isEnough = end >= target;
+  const answer = makeElement("p", isEnough
+    ? `✅ With these assumptions, you reach your goal by age ${goals.currentAge + years}.`
+    : `⚠ You could be ${dollars(target - end)} short. Putting in about ${dollars(road.extra)} more a month from now on would close the gap` +
+      `${plan.risesWithPay && road.changes ? ", if it also rises with your pay" : ""}.`);
+
+  // Today, the years with new pay, ten years from now, and the last year
+  const shown = path.filter((item, index) => index === 0 || index === 10 || index === years - 1 || plan.steps.some((step) => step.year === item.year));
+  const rows = shown.map((item) => ({ cells: [
+    String(item.year), String(goals.currentAge + item.year - plan.startYear),
+    amountCell(dollars(item.real)), // before the pay, so phones show it
+    amountCell(item.pay === null ? "—" : dollars(item.pay)), amountCell(dollars(item.saved))
+  ] }));
+  const raise = `${plan.raisePct}% a year${plan.steps.length > 0 ? `, and your new pay or benefits in ${plan.steps.map((step) => step.year).join(", ")}` : ""}`;
+  const assumptions = makeElement("ul");
+  [
+    `You put in ${dollars(road.monthly)} a month now, ${road.isRecent ? "the average you saved in the last 90 days, because your profile has no plan" : "with what goes in at work and your employer's part"}.`,
+    `Your pay changes by ${raise}.`,
+    plan.risesWithPay ? "What you put in rises at the same rate as your pay." : "The dollars you put in stay the same when your pay rises.",
+    `Investments grow ${road.rate}% a year. With ${road.rate - RETURN_RANGE}% or ${road.rate + RETURN_RANGE}%, you would have ${dollars(road.low)} or ${dollars(road.high)}.`,
+    `Prices rise ${plan.inflationPct}% a year. Final amounts are in today's dollars.`,
+    "Contribution room, tax on growth and time without work are not included."
+  ].forEach((text) => assumptions.appendChild(makeElement("li", text)));
+
+  box.replaceChildren(makeElement("h3", "The road to your goal"), grid, answer,
+    makeTable(["Year", "Age", amountHeading("Balance after that year, in today's dollars"), amountHeading("Pay a year"), amountHeading("Put in that year")], rows),
+    makeElement("h4", "What this assumes"), assumptions,
+    makeButton("Change my future pay", () => goTo("profile", "p-examples")),
+    makeElement("p", "An estimate, not a promise or financial advice. Pay and returns can be lower.", "hint"));
 }
 
 // ----- Compare what you have with the alternatives -----
@@ -6255,22 +6469,6 @@ function findOpeningIds() {
     .map((list) => list[0].id);
 }
 
-// The value of a savings plan in today's dollars
-function valueInTodaysDollars(info, monthly, returnPct) {
-  const result = runSimulation({
-    account_type: "Savings", // no contribution limit
-    initial_pv: Math.min(Math.max(0, info.savedForGoal), MOST_MONEY),
-    monthly_pmt: Math.min(monthly, 10000000),
-    years: Math.min(info.yearsLeft, 60),
-    nominal_return_pct: returnPct,
-    mer_pct: 0,
-    inflation_pct: goals.inflationRate,
-    carryforward_room: 0,
-    start_year: info.year
-  }, []);
-  return lastOf(result.yearly).totalRealFV;
-}
-
 function sumAmounts(list) {
   return toCents(list.reduce((total, entry) => total + entry.amount, 0));
 }
@@ -6379,7 +6577,7 @@ async function giveFile(name, data) {
 
 // The version of the saved data. Raise it whenever something is added to the saved data,
 // so that an older copy of the app cannot drop the new part (specs/004 and specs/005).
-const BACKUP_VERSION = 4;
+const BACKUP_VERSION = 5;
 const NEWER_DATA = "This data comes from a newer version of the app. Close and reopen the app, or reload the page, to get the new version.";
 
 function makeBackup(data) {
@@ -7112,7 +7310,7 @@ let isUpdating = false;
 
 // Every part of the page that shows results
 const RESULT_IDS = [
-  "overview", "target-result", "pace-hint", "profile-summary", "room-now",
+  "overview", "target-result", "goal-path", "pace-hint", "profile-summary", "room-now",
   "plan-summary", "missing-title", "plan-missing", "plan-steps", "plan-diagnostic", "plan-compare", "plan-macro", "plan-sources", "account-details", "old-advice", "debt-list", "cash-flow", "opportunities", "tax-facts-note", "performance", "peaks", "history", "heatmap", "heatmap-year", "heatmap-details", "heatmap-legend", "macro-heading", "macro-content",
   "ledger-tables", "sim-account", "sim-product", "sim-summary", "sim-chart", "sim-table", "sim-notes",
   "sim-problems", "sim-scenarios", "compare-a", "compare-b", "compare-result"

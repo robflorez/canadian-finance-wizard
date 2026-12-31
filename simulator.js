@@ -297,6 +297,49 @@ function planContribution(employer, gross) {
   return employer.contributionUnit === "percent" ? gross * employer.contributionValue / 100 : employer.contributionValue * 12;
 }
 
+// The way to a goal, one year at a time, with raises and new pay (see specs/014/spec.md).
+// plan: { opening, grossAnnual, raisePct, employer, planned (a month), returnPct, inflationPct,
+//         years, startYear, risesWithPay, steps: [{ year, grossAnnual, employerAnnual }] }
+// Returns [{ year, pay, saved, balance, real }]. "real" is the balance in today's dollars.
+function goalPath(plan) {
+  const growth = plan.returnPct / 100 / 12;
+  const results = [];
+  let balance = Math.max(0, plan.opening);
+  let pay = plan.grossAnnual;  // null when only the take-home pay is known
+  let rise = 1;                // how much pay went up since today: 1.5 is 50% more
+  let employerAnnual = null;   // a typed amount replaces the match
+
+  for (let index = 0; index < plan.years; index++) {
+    const year = plan.startYear + index;
+    if (index > 0) {
+      const riseBefore = rise;
+      const step = plan.steps.find((item) => item.year === year);
+      rise *= 1 + plan.raisePct / 100;
+      if (step && step.grossAnnual !== null && plan.grossAnnual) rise = step.grossAnnual / plan.grossAnnual;
+      if (employerAnnual !== null && riseBefore > 0) employerAnnual *= rise / riseBefore;
+      if (step && step.employerAnnual !== null) employerAnnual = step.employerAnnual;
+      pay = plan.grossAnnual === null ? null : plan.grossAnnual * rise;
+    }
+
+    const depositRise = plan.risesWithPay ? rise : 1;
+    // A percentage already follows pay. An amount in dollars rises only if the person says so.
+    const isPercent = plan.employer.contributionUnit === "percent";
+    const yours = planContribution(plan.employer, pay ?? 0) * (isPercent ? 1 : depositRise);
+    const match = employerAnnual ?? employerMatch(plan.employer, pay ?? 0, yours).received;
+    const saved = plan.planned * 12 * depositRise + yours + match;
+
+    for (let month = 0; month < 12; month++) balance = balance * (1 + growth) + saved / 12;
+    results.push({
+      year,
+      pay: pay === null ? null : toCents(pay),
+      saved: toCents(saved),
+      balance: toCents(balance),
+      real: toCents(balance / Math.pow(1 + plan.inflationPct / 100, index + 1))
+    });
+  }
+  return results;
+}
+
 // Project 36 months. Every month uses the yearly average, so a month with three paydays is not shown apart.
 // plan: { startMonth, income, expenses, employer, planned, debts, inflationPct, returnPct, startingCash }
 function projectCashFlow(plan) {
@@ -502,6 +545,6 @@ if (typeof module !== "undefined") {
     INCOME_TAX, estimateTakeHome, employerMatch, debtPayoff, projectCashFlow, groupMonths, addMonths,
     HEATMAP_LIMITS, balanceLevel, monthBalances,
     cashErosion, extraFromRate, feeSaving, firstYearInterest,
-    yearlyResults, balanceAfterYears, neededEachYear
+    yearlyResults, balanceAfterYears, neededEachYear, goalPath
   };
 }
