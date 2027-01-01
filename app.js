@@ -18,6 +18,7 @@ const MONTH_NAMES = [
 
 // Formats numbers as Canadian dollars, e.g. $1,234.50
 const money = new Intl.NumberFormat("en-CA", { style: "currency", currency: "CAD" });
+const wholeDollars = new Intl.NumberFormat("en-CA", { style: "currency", currency: "CAD", maximumFractionDigits: 0 });
 
 // ---------- Users ----------
 //
@@ -1048,7 +1049,7 @@ function showPeaks() {
     const box = makeElement("div", undefined, "peak");
     box.appendChild(makeElement("h3", title));
     box.appendChild(makeElement("p", peak ? peak.label : "No data yet", "big"));
-    if (peak) box.appendChild(makeElement("p", `${money.format(peak.total)} contributed`));
+    if (peak) box.appendChild(makeElement("p", `${wholeDollars.format(peak.total)} contributed`));
     container.appendChild(box);
   });
 }
@@ -1086,6 +1087,9 @@ function makeDeleteButton(entry) {
   return button;
 }
 
+const HISTORY_ROWS = 10;     // the newest entries, until someone asks for all of them
+let showsAllHistory = false; // never saved
+
 function showHistory() {
   const container = byId("history");
   container.replaceChildren();
@@ -1095,7 +1099,9 @@ function showHistory() {
     return;
   }
 
-  const rows = oldestFirst().reverse().map((entry) => ({
+  const newest = oldestFirst().reverse();
+  const shown = showsAllHistory ? newest : newest.slice(0, HISTORY_ROWS);
+  const rows = shown.map((entry) => ({
     cells: [
       entry.date,
       entry.product,
@@ -1106,6 +1112,15 @@ function showHistory() {
   }));
 
   container.appendChild(makeTable(["Date", "Product", "Amount added", "Previous balance", "Action"], rows));
+  if (newest.length > HISTORY_ROWS) {
+    const button = makeButton(showsAllHistory ? `Show only the newest ${HISTORY_ROWS}` : `Show all ${newest.length} entries`, () => {
+      showsAllHistory = !showsAllHistory;
+      showHistory();
+      byId("history-more").focus();
+    });
+    button.id = "history-more";
+    container.appendChild(button);
+  }
 }
 
 // ---------- Balance heatmap ----------
@@ -1278,8 +1293,8 @@ function getAlerts(picture) {
   const { deficits, essentials, plan, match, highDebts } = picture;
   const alerts = [];
   if (deficits.length > 0) alerts.push([`${deficits.length} of the next 36 months are short of money, starting in ${monthLabel(deficits[0].month)}.`, "See cash flow", "cash-flow"]);
-  if (plan.startingCash < essentials) alerts.push([`Your cash covers less than one month of essentials (${money.format(essentials)}).`, "Update accounts", "accounts"]);
-  if (match.missed >= 1) alerts.push([`You are missing ${money.format(match.missed)} a year of employer match.`, "See match", "profile", "profile-summary"]);
+  if (plan.startingCash < essentials) alerts.push([`Your cash covers less than one month of essentials (${wholeDollars.format(essentials)}).`, "Update accounts", "accounts"]);
+  if (match.missed >= 1) alerts.push([`You are missing ${wholeDollars.format(match.missed)} a year of employer match.`, "See match", "profile", "profile-summary"]);
   if (highDebts.length > 0) alerts.push([`${highDebts.length === 1 ? "1 debt has" : `${highDebts.length} debts have`} high interest: ${highDebts.map((debt) => `${debt.label} (${debt.apr}%)`).join(", ")}.`, "See debts", "profile", "debts"]);
   if (profile.monthlyExpenses <= 0) alerts.push(["Your monthly living expenses are $0, so the app cannot tell how much you need for emergencies.", "Fill them in", "profile", "profile-form"]);
   return alerts;
@@ -1287,8 +1302,9 @@ function getAlerts(picture) {
 
 // The numbers people look for first (see specs/016/spec.md)
 function makeKeyNumbers(picture) {
-  const logged = toCents(getPerformance().total.newest);
-  const owed = toCents(debts.reduce((total, debt) => total + debt.balance, 0));
+  // Whole dollars, rounded first so that the three amounts always add up. "|| 0" avoids "-$0".
+  const logged = Math.round(getPerformance().total.newest) || 0;
+  const owed = Math.round(debts.reduce((total, debt) => total + debt.balance, 0));
   const grid = makeElement("div", undefined, "macro-grid six");
   const addCard = (title, value, note, className = "") => grid.appendChild(makeMacroCard(
     makeElement("h3", title), ...[value].flat().map((text) => makeElement("p", text, `big ${className}`)), makeElement("p", note, "hint")));
@@ -1323,12 +1339,12 @@ function makeKeyNumbers(picture) {
   const open = picture ? picture.payoffs.filter(({ debt }) => debt.balance > 0) : [];
   const countText = debts.length === 0 ? "No debts added." : `${debts.length} ${debts.length === 1 ? "debt" : "debts"}.`;
   const last = open.map((item) => item.month).sort().pop();
-  addCard("Debts", money.format(owed), open.length === 0 ? countText
+  addCard("Debts", wholeDollars.format(owed), open.length === 0 ? countText
     : open.some((item) => item.count === null) ? `${countText} ⚠ Not every debt gets paid off at today's payments.`
     : `${countText} Paid off by ${monthLabel(last)} at today's payments.`);
 
-  addCard("Accounts", money.format(logged), entries.length > 0 ? "Latest balances you logged." : "Nothing logged yet.");
-  addCard("Accounts minus debts", money.format(toCents(logged - owed)), "Your home and other property are not included.");
+  addCard("Accounts", wholeDollars.format(logged), entries.length > 0 ? "Latest balances you logged." : "Nothing logged yet.");
+  addCard("Accounts minus debts", wholeDollars.format(logged - owed), "Your home and other property are not included.");
   return grid;
 }
 
@@ -3048,7 +3064,7 @@ function makeMacroCard(...children) {
 function showInsightsHeading() {
   const heading = byId("macro-heading");
   heading.replaceChildren();
-  byId("macro-open").textContent = insights ? "Import / Update JSON" : "Import Insights";
+  byId("macro-open").textContent = insights ? "Update news file" : "Import news file";
   if (!insights) return;
 
   heading.appendChild(makeElement("strong", `${insights.asOfLabel} `));
@@ -3162,7 +3178,7 @@ function showInsights() {
     return;
   }
 
-  const sampleButton = makeElement("button", "Load Sample Data", "secondary");
+  const sampleButton = makeElement("button", "Try with sample data", "secondary");
   sampleButton.type = "button";
   sampleButton.addEventListener("click", () => {
     insightsAreSample = true;
@@ -3592,7 +3608,7 @@ const LEDGER_FORMS = {
       { key: "name", label: "Name", type: "text" },
       { key: "type", label: "Type", type: "select", options: choices(ACCOUNT_TYPES) },
       { key: "institution", label: "Institution (optional)", type: "text", optional: true },
-      { key: "carryforward_room", label: "Available carryforward room ($)", type: "number", start: 0,
+      { key: "carryforward_room", label: "Unused contribution room ($)", type: "number", start: 0,
         hint: "Unused room from earlier years, from CRA My Account. Do not include the new room for the first year you simulate." }
     ]
   },
@@ -3788,7 +3804,7 @@ function showAccountsAndProducts() {
 
   byId("ledger-tables").replaceChildren(
     makeLedgerTable("dim_accounts", "Accounts",
-      ["Name", "Type", "Institution", amountHeading("Carryforward room"), ""], accounts, "No accounts yet."),
+      ["Name", "Type", "Institution", amountHeading("Unused room"), ""], accounts, "No accounts yet."),
     makeLedgerTable("dim_products", "Products",
       ["Ticker", "Name", "Asset class", amountHeading("MER"), amountHeading("Yield"), "Currency", "U.S. dividends", ""], products, "No products yet."),
     makeLedgerTable("fact_transactions", "Transactions",
@@ -3990,11 +4006,11 @@ function refillSelect(id, options) {
 const SIM_LABELS = {
   initial_pv: "Starting balance",
   monthly_pmt: "Monthly contribution",
-  years: "Time horizon",
-  nominal_return_pct: "Nominal annual return",
-  mer_pct: "MER",
+  years: "Number of years",
+  nominal_return_pct: "Return",
+  mer_pct: "Fund fee",
   inflation_pct: "Inflation",
-  carryforward_room: "Carryforward room",
+  carryforward_room: "Unused contribution room",
   start_year: "First year"
 };
 
@@ -4025,7 +4041,7 @@ function getSimulatorNotes(scenario, result) {
   }
   if (isLimited && scenario.enforce_room_limits) {
     if (type === "RRSP") {
-      notes.push("This uses the highest RRSP limit. Your own limit is 18% of last year's earned income, less any pension adjustment. If it is lower, enter it in Tax Rules.");
+      notes.push("This uses the highest RRSP limit. Your own limit is 18% of last year's earned income, less any pension adjustment. If it is lower, enter it in Tax rules.");
     }
     if (type === "FHSA") {
       notes.push("The starting balance is counted as past contributions toward the FHSA lifetime cap.");
@@ -4050,32 +4066,32 @@ function getSimulatorNotes(scenario, result) {
 function showSummary(result) {
   const end = lastOf(result.yearly);
   const overflowCard = makeMacroCard(
-    makeElement("h4", "Overflow amount"),
-    makeElement("p", money.format(result.overflowTotal), "big")
+    makeElement("h4", "Over your room"),
+    makeElement("p", wholeDollars.format(result.overflowTotal), "big")
   );
   if (result.overflowTotal > 0) {
     overflowCard.classList.add("warning");
     overflowCard.append(
       makeElement("span", "⚠ Over the limit", "tag warning"),
-      makeElement("p", `Starts in ${result.overflowStartYear}. Goes to a Non-Registered account.`, "message")
+      makeElement("p", `Starts in ${result.overflowStartYear}. Goes to a taxable account.`, "message")
     );
   }
   byId("sim-summary").replaceChildren(
     ...[
       ["Total contributed", end.totalContributed, "Includes the starting balance"],
-      ["Nominal future value", end.totalNominalFV, `At the end of ${end.year}`],
-      ["Real value (today's $)", end.totalRealFV, "After inflation"],
-      ["Total MER fee drag", end.cumulativeMerDrag, "Compared with a 0% MER"]
+      ["Future balance", end.totalNominalFV, `At the end of ${end.year}`],
+      ["In today's dollars", end.totalRealFV, "After inflation"],
+      ["Lost to fees", end.cumulativeMerDrag, "Compared with no fee"]
     ].map(([title, value, note]) => makeMacroCard(
-      makeElement("h4", title), makeElement("p", money.format(value), "big"), makeElement("p", note, "message"))),
+      makeElement("h4", title), makeElement("p", wholeDollars.format(value), "big"), makeElement("p", note, "message"))),
     overflowCard
   );
 }
 
 function showYearlyTable(result) {
   byId("sim-table").replaceChildren(makeTable(
-    ["Year", amountHeading("Sheltered balance"), amountHeading("Overflow balance"), amountHeading("Total nominal"),
-      amountHeading("Real value (today's $)"), amountHeading("Cumulative contributed")],
+    ["Year", amountHeading("In the account"), amountHeading("Over your room"), amountHeading("Future balance"),
+      amountHeading("In today's dollars"), amountHeading("Contributed so far")],
     result.yearly.map((row) => ({
       className: row.year === result.overflowStartYear ? "total" : "",
       cells: [String(row.year), ...[row.shelteredNominalFV, row.overflowNominalFV, row.totalNominalFV, row.totalRealFV, row.totalContributed]
@@ -4090,7 +4106,7 @@ function showSimulator() {
   byId("sim-type-label").hidden = !isCustom;
   byId("sim-room-label").hidden = !isCustom || !LIMITED_TYPES.includes(scenario.account_type);
   byId("sim-account-hint").textContent = isCustom ? ""
-    : `${scenario.account_type}${LIMITED_TYPES.includes(scenario.account_type) ? `, ${money.format(scenario.carryforward_room)} of carryforward room` : ", no contribution limit"}`;
+    : `${scenario.account_type}${LIMITED_TYPES.includes(scenario.account_type) ? `, ${money.format(scenario.carryforward_room)} of unused room` : ", no contribution limit"}`;
 
   const { result, problems } = simulate(scenario);
   byId("sim-results").hidden = !result;
@@ -4101,8 +4117,8 @@ function showSimulator() {
     chartData = {
       labels: ["Start", ...result.yearly.map((row) => String(row.year))],
       series: [
-        { name: "Nominal future value", short: "Nominal", colour: "var(--chart-1)", values: [scenario.initial_pv, ...result.yearly.map((row) => row.totalNominalFV)] },
-        { name: "Real value (today's $)", short: "Real", colour: "var(--chart-2)", values: [scenario.initial_pv, ...result.yearly.map((row) => row.totalRealFV)] },
+        { name: "Future balance", short: "Future", colour: "var(--chart-1)", values: [scenario.initial_pv, ...result.yearly.map((row) => row.totalNominalFV)] },
+        { name: "In today's dollars", short: "Today's $", colour: "var(--chart-2)", values: [scenario.initial_pv, ...result.yearly.map((row) => row.totalRealFV)] },
         { name: "Total contributed", short: "Contributed", colour: "var(--chart-3)", values: [scenario.initial_pv, ...result.yearly.map((row) => row.totalContributed)] }
       ]
     };
@@ -4339,12 +4355,12 @@ function showComparison() {
       settings("Account", (item) => item.account_type),
       settings("Monthly contribution", (item) => money.format(item.monthly_pmt)),
       settings("Time horizon", (item) => `${item.years} years`),
-      settings("Return / MER", (item) => `${item.nominal_return_pct}% / ${item.mer_pct}%`),
+      settings("Return / fee", (item) => `${item.nominal_return_pct}% / ${item.mer_pct}%`),
       results("Total contributed", (side) => lastOf(side.result.yearly).totalContributed),
-      results("Nominal future value", (side) => lastOf(side.result.yearly).totalNominalFV),
-      results("Real value (today's $)", (side) => lastOf(side.result.yearly).totalRealFV),
-      results("Total MER fee drag", (side) => lastOf(side.result.yearly).cumulativeMerDrag),
-      results("Overflow amount", (side) => side.result.overflowTotal)
+      results("Future balance", (side) => lastOf(side.result.yearly).totalNominalFV),
+      results("In today's dollars", (side) => lastOf(side.result.yearly).totalRealFV),
+      results("Lost to fees", (side) => lastOf(side.result.yearly).cumulativeMerDrag),
+      results("Over your room", (side) => side.result.overflowTotal)
     ])
   );
   if (a.scenario.account_type !== b.scenario.account_type) {
@@ -5024,7 +5040,7 @@ function getPicture(today) {
 function showProfileSummary(picture) {
   const info = entries.length > 0 ? getRecentSaving(todayLocal()) : null;
   byId("pace-hint").textContent = info
-    ? `Your entries show about ${money.format(info.monthly)} saved a month over the last 90 days.`
+    ? `Your entries show about ${wholeDollars.format(info.monthly)} saved a month over the last 90 days.`
     : "What you plan to add each month from your take-home pay.";
 
   const box = byId("profile-summary");
@@ -5035,16 +5051,16 @@ function showProfileSummary(picture) {
   const grid = makeElement("div", undefined, "macro-grid");
   const pay = toCents(first.inflow - first.bonus);
   const cards = [[
-    "Monthly take-home pay", money.format(pay),
-    `${income.netMonthly !== null ? "The amount you typed" : `Estimated with ${INCOME_TAX.year} tax rates`}. About ${money.format(pay * 12 / income.payFrequency)} per pay.`
+    "Monthly take-home pay", wholeDollars.format(pay),
+    `${income.netMonthly !== null ? "The amount you typed" : `Estimated with ${INCOME_TAX.year} tax rates`}. About ${wholeDollars.format(pay * 12 / income.payFrequency)} per pay.`
   ], [
     "Tax rate on your next dollar", picture.tax ? `${picture.tax.marginalRatePct}%` : "—",
     picture.tax ? `Federal plus ${picture.provinceName}, estimated.` : "Add your yearly pay before tax to see this."
   ]];
   if (employer.offersMatch) {
     const { received, full, missed } = picture.match;
-    cards.push(["Employer match", `${money.format(received)} of ${money.format(full)}`,
-      missed >= 1 ? `⚠ You are missing ${money.format(missed)} a year.` : "You get the full match."]);
+    cards.push(["Employer match", `${wholeDollars.format(received)} of ${wholeDollars.format(full)}`,
+      missed >= 1 ? `⚠ You are missing ${wholeDollars.format(missed)} a year.` : "You get the full match."]);
   }
   cards.forEach(([title, value, note]) => grid.appendChild(makeMacroCard(
     makeElement("h4", title), makeElement("p", value, "big"), makeElement("p", note, "hint"))));
@@ -5186,7 +5202,7 @@ function showCashFlow(picture) {
     : "Refunds are left out until you add them, because they are not certain.", "hint");
 
   const status = deficits.length > 0
-    ? makeElement("p", `⚠ ${deficits.length} of 36 months are short of money. The first is ${monthLabel(deficits[0].month)}, by ${money.format(-deficits[0].net)}.`, "bad")
+    ? makeElement("p", `⚠ ${deficits.length} of 36 months are short of money. The first is ${monthLabel(deficits[0].month)}, by ${wholeDollars.format(Math.ceil(-deficits[0].net))}.`, "bad")
     : makeElement("p", `✅ No month is short of money. In your tightest month, about ${wholeDollars.format(picture.safeSurplus)} is left over.`, "good");
 
   const payoffs = makeElement("ul");
@@ -6167,7 +6183,21 @@ function isMarketOld(today) {
   return daysBetween(MARKET.lastUpdated, today) > 30;
 }
 
+// Without a profile or an account there is no plan yet: show the one thing to do first, instead of zeros
+function makeAdviceStart() {
+  const [text, button, view, partId] = !profile
+    ? ["Tell the app your province, pay and monthly expenses. Your steps are worked out from them.", "Fill in your profile", "profile", "profile-form"]
+    : ["Add one account and its balance. Then the app can tell you what to do with it.", "Add your first account", "accounts", "entry-form"];
+  return makeMacroCard(makeElement("h3", "Start here"), makeElement("p", text), makeButton(button, () => goTo(view, partId), ""));
+}
+
 function showPlanSummary(plan) {
+  const isEmpty = entries.length === 0 && plan.steps.length === 0;
+  document.querySelectorAll("#view-advice .needs-plan").forEach((part) => { part.hidden = isEmpty; });
+  if (!profile || entries.length === 0) {
+    byId("plan-summary").replaceChildren(makeAdviceStart());
+    return;
+  }
   const cash = plan.accounts.filter((item) => item.isLiquid);
   const erosion = cash.map((item) => cashErosion(item.balance, item.rate, MARKET.benchmarks.inflation.ratePct));
   const losing = toCents(erosion.reduce((total, item) => total + Math.max(0, -item.real), 0));
@@ -6178,8 +6208,8 @@ function showPlanSummary(plan) {
     ["Possible gain each year", money0(plan.yearly), "If you do every step you can start now. Before tax on interest."],
     ["Income tax you could save", money0(plan.oneTime), plan.oneTime > 0 ? "In the first year, from the FHSA and RRSP steps." : "No FHSA or RRSP step right now."],
     ["Cash losing to inflation", `${money0(losing)} a year`, `At ${MARKET.benchmarks.inflation.ratePct}% inflation, after the interest you earn.`],
-    ["Emergency fund", plan.needsExpenses ? "—" : `${months.toFixed(1)} of ${plan.chosen.emergencyMonths} months`,
-      plan.needsExpenses ? "Fill in your monthly expenses to see this." : `${money0(plan.logged)} in cash outside registered accounts.`]
+    ["Emergency fund", plan.needsExpenses ? "—" : `${months.toFixed(1)} months saved`,
+      plan.needsExpenses ? "Fill in your monthly expenses to see this." : `Goal: ${plan.chosen.emergencyMonths}. You have ${money0(plan.logged)} in cash outside registered accounts.`]
   ].forEach(([title, value, note]) => grid.appendChild(makeMacroCard(
     makeElement("h3", title), makeElement("p", value, "big"), makeElement("p", note, "hint"))));
   const parts = [grid];
@@ -6845,7 +6875,6 @@ function getRecentSaving(today) {
   return { recent, monthly: toCents(Math.max(0, sumAmounts(recent)) / 3) };
 }
 
-const wholeDollars = new Intl.NumberFormat("en-CA", { style: "currency", currency: "CAD", maximumFractionDigits: 0 });
 
 // ----- Saving and showing -----
 
@@ -8167,7 +8196,7 @@ if (/^https?:$/.test(location.protocol)) {
 byId("entry-date").value = todayLocal();
 byId("entry-date").max = todayLocal(); // no future dates
 byId("flame-hint").textContent =
-  `🔥 marks contributions of ${money.format(SIGNIFICANT_AMOUNT)} or more.`;
+  `🔥 marks contributions of ${wholeDollars.format(SIGNIFICANT_AMOUNT)} or more.`;
 
 // Fill the goals form with what was saved last time
 function fillGoalsForm() {

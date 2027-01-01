@@ -26,6 +26,14 @@
   --heat-4: #55348b;
   --heat-5: #2a1548;
 
+  /* The only text sizes. Spaces are 2, 4, 8, 12, 16, 24, 32 or 48 px. */
+  --text-tiny: 0.8rem;
+  --text-small: 0.875rem;
+  --text-body: 1rem;
+  --text-medium: 1.125rem;
+  --text-large: 1.5rem;
+  --text-title: 2rem;
+
   /* Fonts already on the computer, so nothing is downloaded */
   --heading-font: Bahnschrift, "DIN Alternate", "Segoe UI", system-ui, sans-serif;
   --body-font: "Segoe UI", system-ui, Arial, sans-serif;
@@ -74,20 +82,20 @@ h3 {
 
 h1 {
   margin: 0;
-  font-size: 2rem;
+  font-size: var(--text-title);
   font-weight: 600;
 }
 
 h2 {
   margin: 0 0 16px;
-  font-size: 1.5rem;
+  font-size: var(--text-large);
   font-weight: 600;
   color: var(--accent-dark);
 }
 
 h3 {
   margin: 24px 0 8px;
-  font-size: 1.1rem;
+  font-size: var(--text-medium);
   font-weight: 600;
 }
 
@@ -174,7 +182,7 @@ h3 {
   gap: 16px;
   align-items: center;
   padding: 8px max(16px, calc((100% - 968px) / 2)) 0;
-  font-size: 0.875rem;
+  font-size: var(--text-small);
   color: var(--muted);
 }
 
@@ -287,7 +295,7 @@ main {
 }
 
 h2.sub {
-  margin-top: 40px;
+  margin-top: 32px;
 }
 
 /* Forms */
@@ -309,7 +317,7 @@ textarea {
   width: 100%;
   min-height: 44px;
   margin-top: 4px;
-  padding: 8px 10px;
+  padding: 8px 12px;
   font: inherit;
   font-weight: 400;
   color: var(--text);
@@ -323,7 +331,7 @@ small,
 .message {
   color: var(--muted);
   font-weight: 400;
-  font-size: 0.875rem;
+  font-size: var(--text-small);
 }
 
 .hint {
@@ -412,11 +420,11 @@ table {
 
 th,
 td {
-  padding: 10px 12px;
+  padding: 8px 12px;
   text-align: left;
   border-bottom: 1px solid var(--border);
   vertical-align: middle;
-  font-size: 0.9rem;
+  font-size: var(--text-small);
 }
 
 th {
@@ -470,15 +478,15 @@ tr.total td {
 }
 
 .opportunity h4 {
-  margin: 12px 0 0 20px;
-  font-size: 0.875rem;
+  margin: 12px 0 0 24px;
+  font-size: var(--text-small);
   color: var(--accent);
 }
 
 .opportunity p,
 .opportunity ol {
   max-width: 75ch;
-  margin: 2px 0 0 20px;
+  margin: 2px 0 0 24px;
 }
 
 .opportunity a {
@@ -489,7 +497,7 @@ tr.total td {
   display: inline-block;
   margin-left: 8px;
   padding: 0 8px;
-  font-size: 0.8rem;
+  font-size: var(--text-tiny);
   color: var(--muted);
   background: var(--tint);
   border-radius: 4px;
@@ -507,7 +515,7 @@ tr.total td {
 }
 
 #debt-form h4 {
-  font-size: 1rem;
+  font-size: var(--text-body);
 }
 
 #debt-form .sim-fields,
@@ -559,7 +567,7 @@ tr.total td {
 .flow-scale {
   position: relative;
   width: 60px;
-  font-size: 0.8rem;
+  font-size: var(--text-tiny);
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
@@ -621,7 +629,7 @@ tr.total td {
 .flow-years {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  font-size: 0.875rem;
+  font-size: var(--text-small);
   color: var(--muted);
 }
 
@@ -631,7 +639,7 @@ tr.total td {
   grid-template-columns: 150px 1fr 110px;
   gap: 8px;
   align-items: center;
-  font-size: 0.875rem;
+  font-size: var(--text-small);
 }
 
 .total-bar div {
@@ -663,14 +671,23 @@ tr.short td {
   margin-top: 16px;
 }
 
+#plan-summary .macro-card h3 {
+  margin-top: 0;
+}
+
+#plan-summary .macro-card button,
+#history-more {
+  margin-top: 16px;
+}
+
 /* Several short lines in one card, such as the room of each account */
 .macro-card .big.line {
-  font-size: 1.1rem;
+  font-size: var(--text-medium);
 }
 
 #overview .macro-card h3 {
   margin: 0;
-  font-size: 0.95rem;
+  font-size: var(--text-small);
   color: var(--muted);
 }
 
@@ -680,7 +697,7 @@ tr.short td {
 }
 
 #overview .first-steps h3 {
-  font-size: 1.25rem;
+  font-size: var(--text-medium);
   color: var(--accent-dark);
 }
 
@@ -730,7 +747,7 @@ tr.short td {
 
 .advice-card h3 {
   margin: 0;
-  font-size: 1rem;
+  font-size: var(--text-body);
   color: var(--muted);
 }
 
@@ -746,7 +763,7 @@ tr.short td {
 
 .advice-card ol {
   margin: 4px 0 0;
-  padding-left: 20px;
+  padding-left: 24px;
 }
 
 .advice-card .hint {
@@ -776,7 +793,7 @@ tr.short td {
 }
 
 .plan-steps .plan-step h4:first-child {
-  font-size: 1.1rem;
+  font-size: var(--text-medium);
   color: var(--accent-dark);
 }
 
@@ -805,7 +822,7 @@ tr.short td {
   position: absolute;
   top: 0;
   right: 4px;
-  font-size: 1.25rem;
+  font-size: var(--text-medium);
   line-height: 1.2;
   color: var(--accent);
   content: "+";
@@ -842,12 +859,12 @@ tr.short td {
 
 .plan-step ol {
   margin: 0 0 8px;
-  padding-left: 20px;
+  padding-left: 24px;
 }
 
 .plan-step h5 {
   margin: 16px 0 4px;
-  font-size: 0.95rem;
+  font-size: var(--text-body);
 }
 
 .plan-step .guide-table {
@@ -931,12 +948,12 @@ tr.short td {
 
 .macro-card h4 {
   margin: 8px 0 0;
-  font-size: 1rem;
+  font-size: var(--text-body);
 }
 
 .macro-card h4:first-child {
   margin: 0;
-  font-size: 0.95rem;
+  font-size: var(--text-body);
   color: var(--muted);
 }
 
@@ -946,7 +963,7 @@ tr.short td {
 
 .macro-card .big {
   font-family: var(--heading-font);
-  font-size: 1.5rem;
+  font-size: var(--text-large);
   font-weight: 600;
 }
 
@@ -958,7 +975,7 @@ tr.short td {
 .tag {
   display: inline-block;
   padding: 0 8px;
-  font-size: 0.8rem;
+  font-size: var(--text-tiny);
   font-weight: 600;
   color: var(--accent-dark);
   background: #fff;
@@ -969,7 +986,7 @@ tr.short td {
 .tag.large {
   margin-top: 8px;
   padding: 4px 12px;
-  font-size: 1.1rem;
+  font-size: var(--text-medium);
 }
 
 .tag.good {
@@ -1054,7 +1071,7 @@ dialog::backdrop {
 .lock-code {
   padding: 16px;
   font-family: ui-monospace, Menlo, Consolas, monospace;
-  font-size: 1.125rem;
+  font-size: var(--text-medium);
   text-align: center;
   background: var(--tint);
   border-radius: 4px;
@@ -1113,7 +1130,7 @@ dialog::backdrop {
 
 .part-state {
   flex-shrink: 0;
-  font-size: 0.875rem;
+  font-size: var(--text-small);
   color: var(--muted);
 }
 
@@ -1202,7 +1219,7 @@ progress {
 button.small {
   min-height: 36px;
   padding: 4px 12px;
-  font-size: 0.9rem;
+  font-size: var(--text-small);
 }
 
 button:disabled {
@@ -1243,7 +1260,7 @@ label.check input {
 
 /* Five cards share the row, so the amounts are a little smaller */
 .macro-grid.five .big {
-  font-size: 1.2rem;
+  font-size: var(--text-medium);
 }
 
 .macro-card.warning {
@@ -1295,7 +1312,7 @@ td.number {
 }
 
 .chart text {
-  font-size: 12px;
+  font-size: var(--text-tiny);
   fill: var(--muted);
 }
 
@@ -1324,14 +1341,14 @@ td.number {
   flex-wrap: wrap;
   gap: 4px 16px;
   margin-bottom: 8px;
-  font-size: 0.875rem;
+  font-size: var(--text-small);
 }
 
 .key {
   display: inline-block;
   width: 16px;
   height: 3px;
-  margin-right: 6px;
+  margin-right: 8px;
   vertical-align: middle;
 }
 
@@ -1339,7 +1356,7 @@ td.number {
   position: absolute;
   top: 40px;
   padding: 8px 12px;
-  font-size: 0.875rem;
+  font-size: var(--text-small);
   background: #fff;
   border: 1px solid var(--border);
   border-radius: 4px;
@@ -1384,13 +1401,13 @@ dialog.wide-dialog {
 .heat-row {
   display: grid;
   grid-template-columns: minmax(90px, 200px) repeat(12, 32px);
-  gap: 3px;
+  gap: 4px;
   align-items: center;
-  margin-bottom: 3px;
+  margin-bottom: 4px;
 }
 
 .heat-heading {
-  font-size: 0.8rem;
+  font-size: var(--text-tiny);
   color: var(--muted);
   text-align: center;
 }
@@ -1398,7 +1415,7 @@ dialog.wide-dialog {
 .heat-name {
   overflow: hidden;
   padding-right: 8px;
-  font-size: 0.9rem;
+  font-size: var(--text-small);
   text-align: left;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1425,6 +1442,9 @@ dialog.wide-dialog {
 .heat.level-1 { background: var(--heat-1); }
 .heat.level-2 { background: var(--heat-2); }
 .heat.level-3 { background: var(--heat-3); }
+/* The two pale colours need an edge to stand out on white */
+.heat.level-1,
+.heat.level-2 { border: 1px solid var(--field-border); }
 .heat.level-4 { background: var(--heat-4); }
 .heat.level-5 { background: var(--heat-5); }
 
@@ -1463,12 +1483,12 @@ dialog.wide-dialog {
   display: flex;
   flex-wrap: wrap;
   gap: 8px 16px;
-  font-size: 0.85rem;
+  font-size: var(--text-tiny);
 }
 
 .heat-key {
   display: flex;
-  gap: 6px;
+  gap: 8px;
   align-items: center;
 }
 
@@ -1487,7 +1507,7 @@ dialog.wide-dialog {
 
 .peak h3 {
   margin: 0;
-  font-size: 0.95rem;
+  font-size: var(--text-body);
   color: var(--muted);
 }
 
@@ -1497,7 +1517,7 @@ dialog.wide-dialog {
 
 .peak .big {
   font-family: var(--heading-font);
-  font-size: 1.5rem;
+  font-size: var(--text-large);
   font-weight: 600;
 }
 
@@ -1509,7 +1529,7 @@ dialog.wide-dialog {
   }
 
   h1 {
-    font-size: 1.6rem;
+    font-size: var(--text-large);
   }
 
   /* Slimmer once a user is open, so the numbers start higher */
@@ -1519,7 +1539,7 @@ dialog.wide-dialog {
   }
 
   body:not(.locked) h1 {
-    font-size: 1.2rem;
+    font-size: var(--text-medium);
   }
 
   body:not(.locked) header p {
@@ -1588,20 +1608,20 @@ dialog.wide-dialog {
 
   .macro-grid.four .big,
   .macro-grid.six .big {
-    font-size: 1.2rem;
+    font-size: var(--text-medium);
   }
 
   .macro-grid.six .big.line {
-    font-size: 1rem;
+    font-size: var(--text-body);
   }
 
   .controls {
-    gap: 6px;
+    gap: 8px;
   }
 
   .controls button {
     padding: 4px 8px;
-    font-size: 0.8rem;
+    font-size: var(--text-tiny);
   }
 
   .user-switch {
@@ -1627,7 +1647,7 @@ dialog.wide-dialog {
   }
 
   #update-label::before {
-    font-size: 1.1rem;
+    font-size: var(--text-medium);
     content: "↻" / "";
   }
 
@@ -1645,7 +1665,7 @@ dialog.wide-dialog {
 
   #users-list th,
   #users-list td {
-    padding: 10px 4px;
+    padding: 8px 4px;
   }
 
   #menu {
@@ -1656,7 +1676,7 @@ dialog.wide-dialog {
   #menu a {
     min-height: 44px;
     padding-top: 13px;
-    font-size: 0.8rem;
+    font-size: var(--text-tiny);
   }
 
   .status-bar {
@@ -1782,7 +1802,7 @@ dialog.wide-dialog {
 
   .card-table td:first-child {
     display: block;
-    font-size: 1rem;
+    font-size: var(--text-body);
     font-weight: 600;
     text-align: left;
   }
@@ -1816,6 +1836,7 @@ dialog.wide-dialog {
   .plan-step details summary,
   .fold summary,
   .macro > summary,
+  #target-edit > summary,
   #plan-missing summary,
   #plan-sources summary {
     min-height: 44px;
@@ -1827,7 +1848,7 @@ dialog.wide-dialog {
   .plan-step details details summary,
   #plan-missing summary,
   #plan-sources summary {
-    padding: 10px 0;
+    padding: 8px 0;
   }
 
   .save-bar button {

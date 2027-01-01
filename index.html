@@ -615,42 +615,42 @@
         <div id="plan-summary"></div>
       </section>
 
-      <section class="card wide">
+      <section class="card wide needs-plan">
         <details class="macro" id="steps-card" open>
           <summary><h2>Your steps, in order</h2></summary>
           <div id="plan-steps"></div>
         </details>
       </section>
 
-      <section class="card wide">
+      <section class="card wide needs-plan">
         <details class="macro" id="missing-card">
           <summary><h2 id="missing-title">Missing information</h2></summary>
           <div id="plan-missing"></div>
         </details>
       </section>
 
-      <section class="card wide">
+      <section class="card wide needs-plan">
         <details class="macro" id="leaks-card">
           <summary><h2>Where your money leaks</h2></summary>
           <div id="plan-diagnostic"></div>
         </details>
       </section>
 
-      <section class="card wide">
+      <section class="card wide needs-plan">
         <details class="macro" id="compare-card">
           <summary><h2>Compare your accounts</h2></summary>
           <div id="plan-compare"></div>
         </details>
       </section>
 
-      <section class="card wide">
+      <section class="card wide needs-plan">
         <details class="macro" id="impact-card">
           <summary><h2>What the economy means for you</h2></summary>
           <div id="plan-macro"></div>
         </details>
       </section>
 
-      <section class="card wide">
+      <section class="card wide needs-plan">
         <details class="macro" id="sources-card">
           <summary><h2>Sources, assumptions and dates</h2></summary>
           <div id="plan-sources"></div>
@@ -686,18 +686,18 @@
       <!-- Accounts, products and savings simulations. The math is in simulator.js. -->
       <section class="card wide first">
         <details class="macro" open>
-          <summary><h2>Simulator &amp; Ledger</h2></summary>
+          <summary><h2>Growth simulator</h2></summary>
           <div class="macro-bar">
             <div class="pills">
-              <button type="button" id="tab-simulator" aria-pressed="true">PV / FV Simulator</button>
-              <button type="button" id="tab-accounts" aria-pressed="false">Accounts &amp; Products</button>
+              <button type="button" id="tab-simulator" aria-pressed="true">Simulator</button>
+              <button type="button" id="tab-accounts" aria-pressed="false">Accounts and products</button>
             </div>
             <div class="macro-buttons">
-              <button type="button" id="ledger-sample" class="small">Load Sample Data</button>
+              <button type="button" id="ledger-sample" class="small">Try with sample data</button>
               <button type="button" id="ledger-remove-sample" class="secondary small">Remove sample data</button>
-              <button type="button" id="rules-open" class="secondary small">Tax Rules</button>
-              <button type="button" id="ledger-import" class="secondary small">Import store.json / Scenario JSON</button>
-              <button type="button" id="ledger-export" class="secondary small">Export store.json</button>
+              <button type="button" id="rules-open" class="secondary small">Tax rules</button>
+              <button type="button" id="ledger-import" class="secondary small">Import a file</button>
+              <button type="button" id="ledger-export" class="secondary small">Export simulator data</button>
             </div>
           </div>
           <p class="message" id="ledger-message" role="status"></p>
@@ -711,30 +711,30 @@
               <label id="sim-type-label">Account type
                 <select id="sim-type"></select>
               </label>
-              <label id="sim-room-label">Carryforward room ($)
+              <label id="sim-room-label">Unused contribution room ($)
                 <input type="number" id="sim-room" value="0" min="0" step="any">
-                <small>Unused room from earlier years, without the first year's new room.</small>
+                <small>From earlier years, without the first year's new room.</small>
               </label>
               <label>Product
                 <select id="sim-product"></select>
               </label>
-              <label>MER (%)
+              <label>Fund fee, or MER (% a year)
                 <input type="number" id="sim-mer" value="0.2" min="0" max="20" step="any">
               </label>
-              <label>Starting balance, PV ($)
+              <label>Starting balance ($)
                 <input type="number" id="sim-pv" value="10000" min="0" max="1000000000" step="any">
               </label>
-              <label>Monthly contribution, PMT ($)
+              <label>Monthly contribution ($)
                 <input type="number" id="sim-pmt" value="500" min="0" max="10000000" step="any">
               </label>
-              <label>Time horizon (years)
+              <label>For how many years
                 <input type="number" id="sim-years" value="20" min="1" max="60" step="1">
               </label>
-              <label>Nominal annual return (%)
+              <label>Return (% a year)
                 <input type="number" id="sim-return" value="7" min="-50" max="50" step="any">
                 <small>Before fees and inflation.</small>
               </label>
-              <label>Inflation (%)
+              <label>Inflation (% a year)
                 <input type="number" id="sim-inflation" value="2.5" min="-10" max="50" step="any">
               </label>
               <label>First year
@@ -742,7 +742,7 @@
               </label>
               <label class="check">
                 <input type="checkbox" id="sim-enforce" checked>
-                Enforce CRA Room Limits &amp; Auto-Overflow
+                Respect my contribution room. Extra money goes to a taxable account.
               </label>
             </form>
             <div id="sim-problems" role="status"></div>
@@ -763,12 +763,12 @@
               <label>Scenario name
                 <input type="text" id="sim-name" maxlength="60">
               </label>
-              <button type="button" id="sim-save">Save Scenario</button>
+              <button type="button" id="sim-save">Save scenario</button>
             </div>
             <p class="message" id="sim-message" role="status"></p>
             <div id="sim-scenarios"></div>
 
-            <h3>Compare 2 Scenarios</h3>
+            <h3>Compare two scenarios</h3>
             <div class="macro-grid two">
               <label>First
                 <select id="compare-a"></select>
@@ -789,10 +789,10 @@
       <!-- Economic insights made by the canadian-macro-affordability skill -->
       <section class="card wide">
         <details class="macro">
-          <summary><h2>Macro &amp; Affordability</h2></summary>
+          <summary><h2>Economic news and your budget</h2></summary>
           <div class="macro-bar">
             <div id="macro-heading"></div>
-            <button type="button" id="macro-open">Import Insights</button>
+            <button type="button" id="macro-open">Import news file</button>
           </div>
           <p class="message" id="macro-message" role="status"></p>
           <div id="macro-content"></div>
@@ -990,7 +990,7 @@
   <!-- Contribution limits used by the simulator -->
   <dialog id="rules-dialog" class="wide-dialog" aria-labelledby="rules-title">
     <form id="rules-form">
-      <h2 id="rules-title">Tax Rules</h2>
+      <h2 id="rules-title">Tax rules</h2>
       <p class="hint">
         CRA limits for each year. For an RRSP, enter your own yearly room if it is lower than the limit.
         For a TFSA, the total cap is for information only.
